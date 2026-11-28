@@ -942,8 +942,18 @@ func TestMarkPromotionSessionRejectsLostClaim(t *testing.T) {
 	if err := st.MarkPromotionSession(ctx, "scribe", "token-stale", "ses_x"); !errors.Is(err, ErrClaimLost) {
 		t.Fatalf("MarkPromotionSession(stale) error = %v, want ErrClaimLost", err)
 	}
+	if _, err := st.DB().Exec(
+		`UPDATE brd_inbox SET promotion_claimed_at = ? WHERE agent_id = 'scribe'`,
+		st.now().Add(-time.Hour).UTC(),
+	); err != nil {
+		t.Fatalf("age promotion claim: %v", err)
+	}
 	if err := st.MarkPromotionSession(ctx, "scribe", "token-a", "ses_x"); err != nil {
 		t.Fatalf("MarkPromotionSession(owner) error: %v", err)
+	}
+	stale, _, _, _, err := st.StalePromotion(ctx, "scribe", post.ID, 10*time.Minute)
+	if err != nil || len(stale) != 0 {
+		t.Fatalf("StalePromotion() = %v, %v; want none after the owner renewed", stale, err)
 	}
 	inbox, err := st.Inbox(ctx, "scribe", false)
 	if err != nil {

@@ -1179,9 +1179,9 @@ func (s *Store) ClaimPromotion(ctx context.Context, agentID, postID, token, mark
 // admitted.
 func (s *Store) MarkPromotionSession(ctx context.Context, agentID, token, sessionID string) error {
 	result, err := s.db.ExecContext(ctx,
-		`UPDATE brd_inbox SET promotion_session_id = ?
+		`UPDATE brd_inbox SET promotion_session_id = ?, promotion_claimed_at = ?
 		 WHERE agent_id = ? AND promotion_token = ? AND read_at IS NULL`,
-		sessionID, agentID, token,
+		sessionID, s.now(), agentID, token,
 	)
 	if err != nil {
 		return fmt.Errorf("board: mark promotion session: %w", err)

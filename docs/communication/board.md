@@ -124,7 +124,8 @@ acolyte board status [--json]
   page backwards; JSON reports how many messages the limit dropped as
   `omitted`.
 - Human-readable output strips C0/C1 terminal control characters and bidi
-  overrides; `--json` remains byte-for-byte content.
+  overrides, including promoted replies; `--json` remains byte-for-byte
+  content.
 
 ### Examples
 
@@ -179,9 +180,10 @@ an agent can never notify another agent directly.
   reuse it. Only the pings in the promotion snapshot are marked; pings queued
   afterwards stay unread. A stale or failed promotion is reconciled by its
   marker before retrying. A promotion whose claim was reclaimed cannot record
-  its session or admit (the token no longer owns the rows), and the turn is
-  bounded at 8 minutes against a 10-minute claim lease, so a reclaimed
-  promotion cannot be delivered twice. On a turn error or timeout the session
+  its session or admit (the token no longer owns the rows); recording the
+  session also renews the claim lease, and the turn is bounded at 8 minutes
+  against that 10-minute lease, so a reclaimed promotion cannot be delivered
+  twice. On a turn error or timeout the session
   is interrupted and must go idle *and* the admitted input must leave the
   inbox before the restrictive permissions and the post binding are lifted; if
   any of those cannot be confirmed, both stay in place (fail closed). An

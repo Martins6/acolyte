@@ -443,7 +443,7 @@ func runBoardInboxPromote(ctx context.Context, w io.Writer, opts boardInboxPromo
 	}
 	fmt.Fprintf(w, "Promoted %d pings to session %s.\n", len(entryIDs), orDash(sessionID))
 	if strings.TrimSpace(reply) != "" {
-		fmt.Fprintf(w, "Reply:\n%s\n", reply)
+		fmt.Fprintf(w, "Reply:\n%s\n", sanitizeTerminal(reply))
 	}
 	return nil
 }

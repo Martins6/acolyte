@@ -587,7 +587,11 @@ func TestBoardInboxRetryReconcilesMissing(t *testing.T) {
 
 func TestBoardInboxPromote(t *testing.T) {
 	setupBoardCLI(t)
-	fake := &fakeCLITurn{}
+	fake := &fakeCLITurn{result: &opencode.TurnResult{
+		SessionID:    "ses_cli",
+		InputID:      "msg_in",
+		ResponseText: "reply with \x1b[31mred\x07 and text",
+	}}
 	withFakeTurn(t, fake)
 	valet := boardTarget{AgentName: "valet"}
 	scribe := boardTarget{AgentName: "scribe"}
@@ -648,6 +652,12 @@ func TestBoardInboxPromote(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Promoted 1 pings") {
 		t.Errorf("output = %q", out.String())
+	}
+	if strings.ContainsRune(out.String(), '\x1b') || strings.ContainsRune(out.String(), '\x07') {
+		t.Errorf("output contains terminal controls: %q", out.String())
+	}
+	if !strings.Contains(out.String(), "reply with") {
+		t.Errorf("output lost the reply text: %q", out.String())
 	}
 	inbox, err := st.Inbox(context.Background(), "scribe", false)
 	if err != nil {
