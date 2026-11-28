@@ -723,6 +723,54 @@ func TestRunSyntheticTurnKeepsPermissionsWhenInputStaysQueued(t *testing.T) {
 	}
 }
 
+func TestRunSyntheticTurnFailsClosedOnAmbiguousAdmission(t *testing.T) {
+	t.Parallel()
+
+	restrict := []PermissionRule{{Action: "*", Resource: "*", Effect: PermissionDeny}}
+	var patches [][]PermissionRule
+	interrupts := 0
+
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_x":
+			fmt.Fprint(w, `{"data":{"id":"ses_x","agent":"build"}}`)
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/session/ses_x":
+			var body struct {
+				Permissions []PermissionRule `json:"permissions"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode permissions: %v", err)
+			}
+			patches = append(patches, body.Permissions)
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_x/synthetic":
+			http.Error(w, "gateway timeout", http.StatusBadGateway)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/experimental/session/ses_x/wait":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_x/interrupt":
+			interrupts++
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	_, err := client.RunSyntheticTurn(context.Background(), "ses_x", SyntheticEvent{Text: "event"}, TurnConfig{
+		Workspace:   "/ws",
+		Permissions: restrict,
+	})
+	if err == nil || !errors.Is(err, ErrInteractionUnsettled) {
+		t.Fatalf("RunSyntheticTurn() error = %v, want ErrInteractionUnsettled", err)
+	}
+	if interrupts != 1 {
+		t.Errorf("interrupt calls = %d, want 1", interrupts)
+	}
+	if len(patches) != 1 {
+		t.Fatalf("permission PATCHes = %d, want only the restriction (fail closed)", len(patches))
+	}
+}
+
 func TestRunSyntheticTurnFailsClosedWhenPermissionUpdateFails(t *testing.T) {
 	t.Parallel()
 

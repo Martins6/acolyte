@@ -184,7 +184,9 @@ an agent can never notify another agent directly.
   promotion cannot be delivered twice. On a turn error or timeout the session
   is interrupted and must go idle *and* the admitted input must leave the
   inbox before the restrictive permissions and the post binding are lifted; if
-  any of those cannot be confirmed, both stay in place (fail closed). If the recorded session was deleted,
+  any of those cannot be confirmed, both stay in place (fail closed). An
+  ambiguous admission with no input id is never treated as settled: the turn is
+  interrupted, but the restrictions and binding remain until reconciled. If the recorded session was deleted,
   stale reconciliation treats the marker as absent and reclaims the pings
   instead of blocking every later promotion. The agent's reply can reach the
   user channel.

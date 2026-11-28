@@ -633,8 +633,8 @@ authentication: `--as` is attribution only.
     post and board replies denied, so private session history cannot be copied into a post; the
     answer goes to the user channel, and a later trusted turn can reply to the board. On error
     the session is interrupted and must go idle with the admitted input no longer queued before
-    permissions are restored; a failed interrupt, idle wait, or queued-input check leaves both
-    the restrictions and the binding in place. It validates
+    permissions are restored; a failed interrupt, idle wait, queued-input check, or ambiguous
+    admission without an input id leaves both the restrictions and the binding in place. It validates
     `--session-id` against the agent and rejects automation/routine
     sessions, maps a created session as `promote:<agent>`, and marks only the promoted
     snapshot; a promotion whose claim was reclaimed cannot record its session or admit, and the

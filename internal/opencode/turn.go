@@ -344,6 +344,17 @@ func (c *Client) RunSyntheticTurn(ctx context.Context, sessionID string, ev Synt
 			// turn. Interrupt it before lifting the per-turn restrictions; if
 			// the interrupt cannot be confirmed, leave the safer rules in
 			// place (fail closed).
+			if markerID == "" {
+				// Admission was ambiguous and no input id is available, so the
+				// queue cannot be checked. Stop the turn if possible, but keep
+				// the restrictions either way.
+				if interruptErr := c.interruptTurn(ctx, info.ID, ""); interruptErr != nil {
+					err = errors.Join(err, interruptErr)
+				} else {
+					err = errors.Join(err, fmt.Errorf("%w: ambiguous admission without an input id", ErrInteractionUnsettled))
+				}
+				return
+			}
 			if interruptErr := c.interruptTurn(ctx, info.ID, markerID); interruptErr != nil {
 				err = errors.Join(err, interruptErr)
 				return
@@ -394,6 +405,7 @@ func (c *Client) RunSyntheticTurn(ctx context.Context, sessionID string, ev Synt
 
 	item, err := c.Synthetic(turnCtx, info.ID, ev.Text, ev.Description, ev.Metadata, ev.Delivery)
 	if err != nil {
+		markerID = inboxID(item)
 		return &TurnResult{SessionID: info.ID, InputID: inboxID(item)}, &PromptError{
 			Err:       turnCause(turnCtx, err),
 			Ambiguous: promptOutcomeUnknown(err),
