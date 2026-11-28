@@ -328,6 +328,7 @@ func (c *Client) RunSyntheticTurn(ctx context.Context, sessionID string, ev Synt
 	stopSettler := func() error { return nil }
 	settlerStarted := false
 	settlerStopped := false
+	admitted := false
 	restore := func() error { return nil }
 	// Cleanup order matters: stop the poller before restoring the session's
 	// previous permissions, and keep the session lock until both are done.
@@ -335,6 +336,16 @@ func (c *Client) RunSyntheticTurn(ctx context.Context, sessionID string, ev Synt
 		if settlerStarted && !settlerStopped {
 			if stopErr := stopSettler(); stopErr != nil {
 				err = errors.Join(err, stopErr)
+			}
+		}
+		if err != nil && (admitted || promptWasAmbiguous(err)) {
+			// Cancelling the client wait does not prove OpenCode stopped the
+			// turn. Interrupt it before lifting the per-turn restrictions; if
+			// the interrupt cannot be confirmed, leave the safer rules in
+			// place (fail closed).
+			if interruptErr := c.interruptTurn(ctx, info.ID); interruptErr != nil {
+				err = errors.Join(err, interruptErr)
+				return
 			}
 		}
 		if restoreErr := restore(); restoreErr != nil {
@@ -387,6 +398,7 @@ func (c *Client) RunSyntheticTurn(ctx context.Context, sessionID string, ev Synt
 			Ambiguous: promptOutcomeUnknown(err),
 		}
 	}
+	admitted = true
 	if err := admitInput(cfg, info.ID, item); err != nil {
 		return &TurnResult{SessionID: info.ID, InputID: inboxID(item)}, turnCause(turnCtx, err)
 	}
@@ -546,6 +558,33 @@ func turnCause(ctx context.Context, err error) error {
 // permissionRestoreTimeout bounds the restore call after a turn; it must not
 // inherit the turn's canceled/deadline context.
 var permissionRestoreTimeout = 10 * time.Second
+
+// promptWasAmbiguous reports an admission error that may still have queued the
+// input, so the remote turn may run even though the client saw an error.
+func promptWasAmbiguous(err error) bool {
+	var promptErr *PromptError
+	return errors.As(err, &promptErr) && promptErr.Ambiguous
+}
+
+// interruptTimeout bounds the interrupt call; it must not inherit the turn's
+// canceled or expired context.
+var interruptTimeout = 10 * time.Second
+
+// interruptTurn stops an admitted turn before its per-turn restrictions are
+// lifted. A missing session needs no interrupt; any other failure is surfaced
+// so the caller keeps the restrictive rules in place (fail closed).
+func (c *Client) interruptTurn(ctx context.Context, sessionID string) error {
+	interruptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptTimeout)
+	defer cancel()
+	if err := c.Interrupt(interruptCtx, sessionID); err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.Status == 404 {
+			return nil
+		}
+		return fmt.Errorf("%w: interrupt session %s: %v", ErrInteractionUnsettled, sessionID, err)
+	}
+	return nil
+}
 
 // restrictSession applies a per-turn permission ruleset and returns a restore
 // function. It is a no-op when permissions is nil, so ordinary user turns do

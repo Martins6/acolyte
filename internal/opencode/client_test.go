@@ -496,6 +496,8 @@ func TestRunSyntheticTurnFailsFastWhenTruncated(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_new/inbox":
 			// Not pending: the marker was delivered and is buried.
 			fmt.Fprint(w, `{"data":[]}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_new/interrupt":
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)

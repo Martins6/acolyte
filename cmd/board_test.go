@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -189,6 +190,55 @@ func TestBoardPostMessageShow(t *testing.T) {
 		Post:   "brd_nope",
 	}); !errors.Is(err, board.ErrNotFound) {
 		t.Errorf("runBoardShow(missing) error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestBoardShowLimitAndBefore(t *testing.T) {
+	setupBoardCLI(t)
+	valet := boardTarget{AgentName: "valet"}
+	result, _ := runBoardPostCLI(t, boardPostOptions{
+		Target: valet,
+		Text:   "paging",
+		JSON:   true,
+	})
+	for i := 0; i < 5; i++ {
+		if err := runBoardMessage(context.Background(), &bytes.Buffer{}, boardMessageOptions{
+			Target: valet,
+			Post:   result.Post.ID,
+			Text:   fmt.Sprintf("message %d", i+1),
+		}); err != nil {
+			t.Fatalf("runBoardMessage() error: %v", err)
+		}
+	}
+
+	show := func(opts boardShowOptions) board.PostView {
+		t.Helper()
+		var out bytes.Buffer
+		opts.JSON = true
+		if err := runBoardShow(context.Background(), &out, opts); err != nil {
+			t.Fatalf("runBoardShow() error: %v", err)
+		}
+		var view board.PostView
+		if err := json.Unmarshal(out.Bytes(), &view); err != nil {
+			t.Fatalf("decode show JSON: %v\n%s", err, out.String())
+		}
+		return view
+	}
+
+	latest := show(boardShowOptions{Target: valet, Post: result.Post.ID, Limit: 2})
+	if len(latest.Entries) != 3 || latest.Entries[0].Seq != 0 || latest.Entries[2].Seq != 5 {
+		t.Fatalf("latest entries = %+v", latest.Entries)
+	}
+	if latest.Omitted != 3 {
+		t.Errorf("omitted = %d, want 3", latest.Omitted)
+	}
+
+	older := show(boardShowOptions{Target: valet, Post: result.Post.ID, Limit: 2, Before: 4})
+	if len(older.Entries) != 3 || older.Entries[1].Seq != 2 || older.Entries[2].Seq != 3 {
+		t.Fatalf("older entries = %+v", older.Entries)
+	}
+	if older.Omitted != 1 {
+		t.Errorf("older omitted = %d, want 1", older.Omitted)
 	}
 }
 

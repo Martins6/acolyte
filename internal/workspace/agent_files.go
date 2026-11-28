@@ -105,18 +105,36 @@ import { promisify } from "node:util"
 
 const execFileAsync = promisify(execFile)
 
-// A board post can hold many large entries; execFile defaults to 1 MiB.
-const maxBuffer = 16 * 1024 * 1024
+// A page holds the opening post plus 10 messages; entries are capped at
+// 200k runes, so 32 MiB leaves room for JSON escaping.
+const maxBuffer = 32 * 1024 * 1024
+const pageSize = "10"
 
 export default tool({
-  description: "Read one internal board post and its ordered messages as JSON.",
+  description:
+    "Read the latest messages of one internal board post as JSON. Page backwards with before.",
   args: {
     post: tool.schema.string().describe("Board post id"),
+    before: tool.schema
+      .number()
+      .optional()
+      .describe("Only messages older than this seq; omit for the latest page"),
   },
-  async execute({ post }, context) {
+  async execute({ post, before }, context) {
     const workspace = context.directory || process.env.ACOLYTE_WORKSPACE_PATH || process.cwd()
     const binary = process.env.ACOLYTE_BIN || "acolyte"
-    const args = ["board", "show", post, "--workspace-folder", workspace]
+    const args = [
+      "board",
+      "show",
+      post,
+      "--limit",
+      pageSize,
+      "--workspace-folder",
+      workspace,
+    ]
+    if (before) {
+      args.push("--before", String(before))
+    }
     if (context.sessionID) {
       args.push("--session-id", context.sessionID)
     }
@@ -143,7 +161,7 @@ const execFileAsync = promisify(execFile)
 
 // A reply echoes the stored entry and any quoted text; keep the same bound as
 // board_read.
-const maxBuffer = 16 * 1024 * 1024
+const maxBuffer = 32 * 1024 * 1024
 
 export default tool({
   description: "Reply to one internal board post.",

@@ -663,6 +663,8 @@ func TestDreamRoutineAuditsOnTurnError(t *testing.T) {
 			fmt.Fprint(w, `{"data":{"id":"msg_analysis","sessionID":"ses_dream","type":"synthetic"}}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/experimental/session/ses_dream/wait":
 			http.Error(w, "wait failed", http.StatusInternalServerError)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_dream/interrupt":
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}

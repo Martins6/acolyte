@@ -841,8 +841,11 @@ func (s *Store) AutomationPostBySession(ctx context.Context, agentID, sessionID 
 	return postID, true, nil
 }
 
-// BindSession confines a session's board tools to one post until ttl elapses.
-// Promotion uses it so board text cannot direct the main session to another
+// automationSessionBindingTTL outlives the automation row so a turn that is
+// already running keeps its post restriction after clear/reset or leave.
+const automationSessionBindingTTL = 365 * 24 * time.Hour
+
+// BindSession confines a session's board tools to one post until ttl elapses.// Promotion uses it so board text cannot direct the main session to another
 // post while the promoted turn runs.
 func (s *Store) BindSession(ctx context.Context, agentID, sessionID, postID string, ttl time.Duration) error {
 	agentID = strings.TrimSpace(agentID)
@@ -854,7 +857,10 @@ func (s *Store) BindSession(ctx context.Context, agentID, sessionID, postID stri
 	if ttl <= 0 {
 		ttl = 10 * time.Minute
 	}
-	now := s.now()
+	return s.bindSessionAt(ctx, agentID, sessionID, postID, s.now(), ttl)
+}
+
+func (s *Store) bindSessionAt(ctx context.Context, agentID, sessionID, postID string, now time.Time, ttl time.Duration) error {
 	if _, err := s.db.ExecContext(ctx,
 		`INSERT INTO brd_session_bindings (session_id, agent_id, post_id, created_at, expires_at)
 		 VALUES (?, ?, ?, ?, ?)
@@ -1458,7 +1464,7 @@ func (s *Store) RecordAutomationSession(ctx context.Context, agentID, postID, se
 	); err != nil {
 		return fmt.Errorf("board: record automation session: %w", err)
 	}
-	return nil
+	return s.bindSessionAt(ctx, agentID, sessionID, postID, now, automationSessionBindingTTL)
 }
 
 // ConfirmAutomationAdmission refreshes the cooldown after a successful
@@ -1473,7 +1479,7 @@ func (s *Store) ConfirmAutomationAdmission(ctx context.Context, agentID, postID,
 	); err != nil {
 		return fmt.Errorf("board: confirm automation admission: %w", err)
 	}
-	return nil
+	return s.bindSessionAt(ctx, agentID, sessionID, postID, now, automationSessionBindingTTL)
 }
 
 // RecordAutomationAdmission reconciles a stale claim that was already
@@ -1489,7 +1495,7 @@ func (s *Store) RecordAutomationAdmission(ctx context.Context, agentID, postID, 
 	); err != nil {
 		return fmt.Errorf("board: reconcile automation admission: %w", err)
 	}
-	return nil
+	return s.bindSessionAt(ctx, agentID, sessionID, postID, now, automationSessionBindingTTL)
 }
 
 // PauseAutomation stops automation for an agent+post.

@@ -974,6 +974,12 @@ func TestAutomationPostBySession(t *testing.T) {
 	if _, ok, err := st.AutomationPostBySession(ctx, "scribe", "ses_other"); err != nil || ok {
 		t.Fatalf("AutomationPostBySession(unknown) = %v, %v, want none", ok, err)
 	}
+	if err := st.ClearAutomation(ctx, AgentActor("scribe"), post.ID); err != nil {
+		t.Fatalf("ClearAutomation() error: %v", err)
+	}
+	if bound, ok, err := st.SessionBinding(ctx, "scribe", "ses_bound"); err != nil || !ok || bound != post.ID {
+		t.Errorf("binding after ClearAutomation = %q, %v, %v; want it durable", bound, ok, err)
+	}
 }
 
 func TestRenewInboxClaimOnlyForOwner(t *testing.T) {

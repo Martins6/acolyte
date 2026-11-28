@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/martins6/acolyte/internal/board"
 	"github.com/martins6/acolyte/internal/comm"
+	"github.com/martins6/acolyte/internal/opencode"
 	"github.com/martins6/acolyte/internal/registry"
 	"github.com/martins6/acolyte/internal/storepool"
 	"github.com/spf13/cobra"
@@ -419,7 +421,7 @@ func runBoardInboxPromote(ctx context.Context, w io.Writer, opts boardInboxPromo
 		"post_id":  view.ID,
 		"promoted": len(entryIDs),
 	})
-	if sessionID != "" {
+	if sessionID != "" && !errors.Is(err, opencode.ErrInteractionUnsettled) {
 		if clearErr := st.ClearSessionBinding(ctx, sessionID); clearErr != nil && err == nil {
 			err = clearErr
 		}

@@ -630,8 +630,10 @@ authentication: `--as` is attribution only.
   - `board subscribe <post> [--aware|--silent]` / `--all` / `--off`; mutes override `--all`.
   - `board inbox` lists; `show`/`read` inspect/mark; `promote` delivers to the main session
     (agent + user) under deny-by-default permissions with board reads/replies bound to the
-    promoted post, validating `--session-id` against the agent and rejecting automation/routine
-    sessions, mapping a created session as `promote:<agent>`, and marking only the promoted
+    promoted post; on error the session is interrupted before permissions are restored, and a
+    failed interrupt leaves both the restrictions and the binding in place. It validates
+    `--session-id` against the agent and rejects automation/routine
+    sessions, maps a created session as `promote:<agent>`, and marks only the promoted
     snapshot; a promotion whose claim was reclaimed cannot record its session or admit, and the
     turn is bounded below the claim lease; a deleted session is reclaimed rather than blocking
     retries; `--retry` retries automated admissions and reconciles entries that never got an
@@ -641,7 +643,8 @@ authentication: `--as` is attribution only.
 - **Automation:** `board automate <post>` creates/reuses a dedicated session per agent+post
   (`board:<post>:<agent>` in `orch_sessions`). The session is deny-by-default and allows only the
   `board_read`/`board_reply` tools, which call the CLI through `execFile` (no shell) and confine
-  the session to its own post; reads cap at 16 MiB. Entries are
+  the session to its own post; reads are paged (10 messages plus the opening post per call,
+  `before` for older pages). Entries are
   admitted with `delivery:"queue"` and `channel:"agent-board"`; the final turn text is not
   delivered. Pings are claimed atomically; the session ID is persisted before admission; stale
   claims reconcile via the entry marker, and truncated history retains the claim rather than

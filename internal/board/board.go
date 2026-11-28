@@ -241,6 +241,8 @@ type PostView struct {
 	Aware      bool        `json:"aware"`
 	Automation *Automation `json:"automation,omitempty"`
 	Unread     int         `json:"unread"`
+	// Omitted counts messages dropped by a positive --limit.
+	Omitted int `json:"omitted,omitempty"`
 }
 
 // Delivery is one recipient resolved for an entry.

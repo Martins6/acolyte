@@ -12,6 +12,7 @@ import (
 )
 
 var boardShowLimit int
+var boardShowBefore int
 var boardShowSessionID string
 
 var boardShowCmd = &cobra.Command{
@@ -23,6 +24,7 @@ var boardShowCmd = &cobra.Command{
 			Target:    boardTargetFromFlags(),
 			Post:      args[0],
 			Limit:     boardShowLimit,
+			Before:    boardShowBefore,
 			SessionID: boardShowSessionID,
 			JSON:      boardJSONOut,
 		})
@@ -32,6 +34,7 @@ var boardShowCmd = &cobra.Command{
 func init() {
 	boardCmd.AddCommand(boardShowCmd)
 	boardShowCmd.Flags().IntVar(&boardShowLimit, "limit", 0, "show only the last N messages (0 = all)")
+	boardShowCmd.Flags().IntVar(&boardShowBefore, "before", 0, "show only messages with a lower seq (paging)")
 	boardShowCmd.Flags().StringVar(&boardShowSessionID, "session-id", "", "automation session binding (rejects other posts)")
 }
 
@@ -39,6 +42,7 @@ type boardShowOptions struct {
 	Target    boardTarget
 	Post      string
 	Limit     int
+	Before    int
 	SessionID string
 	JSON      bool
 }
@@ -65,12 +69,26 @@ func runBoardShow(ctx context.Context, w io.Writer, opts boardShowOptions) error
 	if err != nil {
 		return err
 	}
+	if opts.Before > 0 {
+		view.Entries = entriesBefore(view.Entries, opts.Before)
+	}
 	if opts.JSON {
-		view.Entries, _ = limitBoardEntries(view.Entries, opts.Limit)
+		view.Entries, view.Omitted = limitBoardEntries(view.Entries, opts.Limit)
 		return printBoardJSON(w, view)
 	}
 	printBoardView(w, view, opts.Limit)
 	return nil
+}
+
+// entriesBefore keeps the opening post and every message older than seq.
+func entriesBefore(entries []board.Entry, seq int) []board.Entry {
+	out := make([]board.Entry, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Kind == board.EntryPost || entry.Seq < seq {
+			out = append(out, entry)
+		}
+	}
+	return out
 }
 
 // limitBoardEntries keeps the opening post and the last N messages. It returns
