@@ -220,6 +220,18 @@ func TestPlanBoardArtifactsRefusesModifiedManagedSkill(t *testing.T) {
 	}
 }
 
+func TestBoardToolsStopFlagParsingBeforeModelText(t *testing.T) {
+	if !strings.Contains(agentBoardReadTool, `"--", post`) {
+		t.Error("board_read does not terminate flags before the post id")
+	}
+	if !strings.Contains(agentBoardReplyTool, `"--", post, text`) {
+		t.Error("board_reply does not terminate flags before the post and text")
+	}
+	if strings.Contains(agentBoardReplyTool, `["board", "message", post`) {
+		t.Error("board_reply still puts the model-controlled post before flags")
+	}
+}
+
 func TestEnsureBoardTools(t *testing.T) {
 	ws := t.TempDir()
 	if err := EnsureBoardTools(ws); err != nil {

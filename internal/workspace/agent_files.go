@@ -73,15 +73,15 @@ export default tool({
       ? imagePath
       : path.resolve(workspace, imagePath)
     const binary = process.env.ACOLYTE_BIN || "acolyte"
-    const args = ["notify-user"]
-    if (caption && caption.trim() !== "") {
-      args.push(caption)
-    }
-    args.push("--workspace-folder", workspace)
+    const args = ["notify-user", "--workspace-folder", workspace]
     if (context.sessionID) {
       args.push("--session-id", context.sessionID)
     }
     args.push("--media", absolutePath)
+    if (caption && caption.trim() !== "") {
+      // Stop flag parsing before the model-controlled caption.
+      args.push("--", caption)
+    }
     try {
       const { stdout } = await execFileAsync(binary, args)
       return {
@@ -123,22 +123,15 @@ export default tool({
   async execute({ post, before }, context) {
     const workspace = context.directory || process.env.ACOLYTE_WORKSPACE_PATH || process.cwd()
     const binary = process.env.ACOLYTE_BIN || "acolyte"
-    const args = [
-      "board",
-      "show",
-      post,
-      "--limit",
-      pageSize,
-      "--workspace-folder",
-      workspace,
-    ]
+    const args = ["board", "show", "--limit", pageSize, "--workspace-folder", workspace]
     if (before) {
       args.push("--before", String(before))
     }
     if (context.sessionID) {
       args.push("--session-id", context.sessionID)
     }
-    args.push("--json")
+    // Stop flag parsing before the model-controlled post id.
+    args.push("--json", "--", post)
     try {
       const { stdout } = await execFileAsync(binary, args, { maxBuffer })
       return { content: (stdout || "{}").trim(), metadata: { post, workspace } }
@@ -176,14 +169,16 @@ export default tool({
   async execute({ post, text, reply_to }, context) {
     const workspace = context.directory || process.env.ACOLYTE_WORKSPACE_PATH || process.cwd()
     const binary = process.env.ACOLYTE_BIN || "acolyte"
-    const args = ["board", "message", post, text, "--workspace-folder", workspace]
+    const args = ["board", "message", "--workspace-folder", workspace]
     if (context.sessionID) {
       args.push("--session-id", context.sessionID)
     }
     if (reply_to) {
       args.push("--reply-to", reply_to)
     }
-    args.push("--json")
+    // Stop flag parsing before the model-controlled post and text; otherwise
+    // text like "--file=/etc/passwd" would be parsed as an option.
+    args.push("--json", "--", post, text)
     try {
       const { stdout } = await execFileAsync(binary, args, { maxBuffer })
       return { content: (stdout || "{}").trim(), metadata: { post, workspace } }
