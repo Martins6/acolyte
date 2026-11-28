@@ -1418,6 +1418,31 @@ func (s *Store) ReserveAutomationTurnForEntry(ctx context.Context, agentID, post
 		return false, fmt.Errorf("board: read automation reservation: %w", err)
 	}
 	if reserved.Valid {
+		// The turn was already counted. Reuse is still an admission, so it
+		// must wait out the shared cooldown and refresh it atomically;
+		// otherwise another entry could reserve and admit in the gap before
+		// ConfirmAutomationAdmission updates the timestamp.
+		now := s.now()
+		result, err := tx.ExecContext(ctx,
+			`UPDATE brd_automations
+			 SET last_turn_at = ?, updated_at = ?
+			 WHERE agent_id = ? AND post_id = ? AND paused_at IS NULL
+			   AND turns <= ? AND (last_turn_at IS NULL OR last_turn_at <= ?)`,
+			now, now, agentID, postID, maxTurns, now.Add(-cooldown),
+		)
+		if err != nil {
+			return false, fmt.Errorf("board: reuse automation reservation: %w", err)
+		}
+		rows, err := result.RowsAffected()
+		if err != nil {
+			return false, fmt.Errorf("board: reuse automation reservation: %w", err)
+		}
+		if rows == 0 {
+			return false, nil
+		}
+		if err := tx.Commit(); err != nil {
+			return false, fmt.Errorf("board: commit automation reservation: %w", err)
+		}
 		return true, nil
 	}
 

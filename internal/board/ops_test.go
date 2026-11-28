@@ -1230,6 +1230,40 @@ func TestReconcileInboxRespectsSubscriptionTimeAndMute(t *testing.T) {
 	}
 }
 
+func TestReconcileInboxFallsBackToGlobalSubscription(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	valet := AgentActor("valet")
+	scribe := AgentActor("scribe")
+	post, _ := mustCreatePost(t, st, valet, CreatePostInput{
+		Text: "global coverage",
+		With: []string{"scribe"},
+	})
+	if err := st.SubscribeAll(ctx, scribe, false); err != nil {
+		t.Fatalf("SubscribeAll() error: %v", err)
+	}
+	entry, err := st.AppendMessage(ctx, valet, post.ID, AppendMessageInput{Text: "covered by global"})
+	if err != nil {
+		t.Fatalf("AppendMessage() error: %v", err)
+	}
+	// The per-post subscription is newer than the entry; only the global one
+	// covered it, so the entry stays in the global (silent) mode.
+	if err := st.Subscribe(ctx, scribe, post.ID, true); err != nil {
+		t.Fatalf("Subscribe() error: %v", err)
+	}
+	count, err := st.ReconcileInbox(ctx, "scribe")
+	if err != nil || count != 1 {
+		t.Fatalf("ReconcileInbox() = %d, %v, want 1", count, err)
+	}
+	inbox, err := st.Inbox(ctx, "scribe", true)
+	if err != nil {
+		t.Fatalf("Inbox() error: %v", err)
+	}
+	if len(inbox) != 1 || inbox[0].EntryID != entry.ID || inbox[0].Aware {
+		t.Errorf("inbox = %+v, want the entry silent via the global subscription", inbox)
+	}
+}
+
 func TestReconcileInboxAutomated(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()
@@ -1288,8 +1322,18 @@ func TestReserveAutomationTurnForEntry(t *testing.T) {
 		t.Fatalf("first reserve = %v, %v", ok, err)
 	}
 	ok, err = st.ReserveAutomationTurnForEntry(ctx, "scribe", post.ID, first.ID, 2*time.Minute, 20)
+	if err != nil || ok {
+		t.Fatalf("reused reserve inside cooldown = %v, %v, want false", ok, err)
+	}
+	if _, err := st.DB().Exec(
+		`UPDATE brd_automations SET last_turn_at = ? WHERE agent_id = 'scribe' AND post_id = ?`,
+		st.now().Add(-time.Hour).UTC(), post.ID,
+	); err != nil {
+		t.Fatalf("age reserve: %v", err)
+	}
+	ok, err = st.ReserveAutomationTurnForEntry(ctx, "scribe", post.ID, first.ID, 2*time.Minute, 20)
 	if err != nil || !ok {
-		t.Fatalf("reused reserve = %v, %v, want true", ok, err)
+		t.Fatalf("reused reserve after cooldown = %v, %v, want true", ok, err)
 	}
 	ok, err = st.ReserveAutomationTurnForEntry(ctx, "scribe", post.ID, second.ID, 2*time.Minute, 20)
 	if err != nil || ok {
@@ -1314,8 +1358,18 @@ func TestReserveAutomationTurnForEntry(t *testing.T) {
 		t.Fatalf("second reserve = %v, %v", ok, err)
 	}
 	ok, err = st.ReserveAutomationTurnForEntry(ctx, "scribe", post.ID, second.ID, 2*time.Minute, 20)
+	if err != nil || ok {
+		t.Fatalf("second reuse inside cooldown = %v, %v, want false", ok, err)
+	}
+	if _, err := st.DB().Exec(
+		`UPDATE brd_automations SET last_turn_at = ? WHERE agent_id = 'scribe' AND post_id = ?`,
+		st.now().Add(-time.Hour).UTC(), post.ID,
+	); err != nil {
+		t.Fatalf("age reserve: %v", err)
+	}
+	ok, err = st.ReserveAutomationTurnForEntry(ctx, "scribe", post.ID, second.ID, 2*time.Minute, 20)
 	if err != nil || !ok {
-		t.Fatalf("second reuse = %v, %v", ok, err)
+		t.Fatalf("second reuse after cooldown = %v, %v, want true", ok, err)
 	}
 	automation, err = st.Automation(ctx, "scribe", post.ID)
 	if err != nil {

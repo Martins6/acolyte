@@ -235,6 +235,12 @@ for that post. It does not affect other participants.
   crash or ambiguous timeout still leaves a session to reconcile. If history is
   truncated before the marker is found, the claim is retained instead of
   re-admitting. Reconciled admissions do not increment the turn counter twice.
+- A reused per-entry reservation still waits out the shared cooldown and
+  refreshes it atomically, so another entry cannot reserve and admit in the gap
+  before the retry is confirmed.
+- `board inbox --retry` reconciliation counts an entry when either the global
+  `--all` subscription or the per-post subscription existed before it, and
+  applies the awareness of whichever covered the entry.
 - The final text of an automated turn is **not** delivered to the user; replies
   go through `acolyte board message`.
 - Guard rails:

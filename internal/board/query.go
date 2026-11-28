@@ -452,14 +452,19 @@ func (s *Store) ReconcileInbox(ctx context.Context, agentID string) (int, error)
 		return 0, fmt.Errorf("%w: agent id is required", ErrInvalid)
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT e.id, e.post_id, COALESCE(ps.aware, gs.aware),
+		`SELECT e.id, e.post_id,
+		        CASE
+		          WHEN ps.agent_id IS NOT NULL AND e.created_at >= ps.created_at THEN ps.aware
+		          ELSE gs.aware
+		        END,
 		        EXISTS (SELECT 1 FROM brd_automations a
 		                WHERE a.agent_id = ? AND a.post_id = e.post_id AND a.paused_at IS NULL)
 		 FROM brd_entries e
 		 LEFT JOIN brd_subscriptions ps ON ps.agent_id = ? AND ps.post_id = e.post_id
 		 LEFT JOIN brd_subscriptions gs ON gs.agent_id = ? AND gs.post_id = ''
 		 WHERE (ps.agent_id IS NOT NULL OR gs.agent_id IS NOT NULL)
-		   AND e.created_at >= COALESCE(ps.created_at, gs.created_at)
+		   AND ((ps.agent_id IS NOT NULL AND e.created_at >= ps.created_at)
+		        OR (gs.agent_id IS NOT NULL AND e.created_at >= gs.created_at))
 		   AND EXISTS (SELECT 1 FROM brd_participants p
 		               WHERE p.post_id = e.post_id AND p.kind = 'agent' AND p.id = ?)
 		   AND NOT (e.author_kind = 'agent' AND e.author_id = ?)
