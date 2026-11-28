@@ -329,6 +329,7 @@ func (c *Client) RunSyntheticTurn(ctx context.Context, sessionID string, ev Synt
 	settlerStarted := false
 	settlerStopped := false
 	admitted := false
+	markerID := ""
 	restore := func() error { return nil }
 	// Cleanup order matters: stop the poller before restoring the session's
 	// previous permissions, and keep the session lock until both are done.
@@ -343,7 +344,7 @@ func (c *Client) RunSyntheticTurn(ctx context.Context, sessionID string, ev Synt
 			// turn. Interrupt it before lifting the per-turn restrictions; if
 			// the interrupt cannot be confirmed, leave the safer rules in
 			// place (fail closed).
-			if interruptErr := c.interruptTurn(ctx, info.ID); interruptErr != nil {
+			if interruptErr := c.interruptTurn(ctx, info.ID, markerID); interruptErr != nil {
 				err = errors.Join(err, interruptErr)
 				return
 			}
@@ -399,6 +400,7 @@ func (c *Client) RunSyntheticTurn(ctx context.Context, sessionID string, ev Synt
 		}
 	}
 	admitted = true
+	markerID = item.ID
 	if err := admitInput(cfg, info.ID, item); err != nil {
 		return &TurnResult{SessionID: info.ID, InputID: inboxID(item)}, turnCause(turnCtx, err)
 	}
@@ -573,12 +575,12 @@ var (
 	interruptSettleTimeout = 10 * time.Second
 )
 
-// interruptTurn stops an admitted turn and waits until the session is idle
-// before its per-turn restrictions are lifted. A missing session needs no
-// interrupt. A failed interrupt or an unsettled session is surfaced so the
-// caller keeps the restrictive rules and the post binding in place (fail
-// closed).
-func (c *Client) interruptTurn(ctx context.Context, sessionID string) error {
+// interruptTurn stops an admitted turn and waits until the session is idle and
+// the admitted input is no longer queued before its per-turn restrictions are
+// lifted. A missing session needs no interrupt. A failed interrupt, an
+// unsettled session, or a still-queued input is surfaced so the caller keeps
+// the restrictive rules and the post binding in place (fail closed).
+func (c *Client) interruptTurn(ctx context.Context, sessionID, markerID string) error {
 	interruptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptTimeout)
 	defer cancel()
 	if err := c.Interrupt(interruptCtx, sessionID); err != nil {
@@ -592,6 +594,16 @@ func (c *Client) interruptTurn(ctx context.Context, sessionID string) error {
 	defer settleCancel()
 	if err := c.Wait(settleCtx, sessionID); err != nil {
 		return fmt.Errorf("%w: session %s did not settle after interrupt: %v", ErrInteractionUnsettled, sessionID, err)
+	}
+	if markerID == "" {
+		return nil
+	}
+	pending, err := c.InboxPending(settleCtx, sessionID, markerID)
+	if err != nil {
+		return fmt.Errorf("%w: check queued input %s: %v", ErrInteractionUnsettled, markerID, err)
+	}
+	if pending {
+		return fmt.Errorf("%w: input %s is still queued after interrupt", ErrInteractionUnsettled, markerID)
 	}
 	return nil
 }

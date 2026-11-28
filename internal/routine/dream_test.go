@@ -671,6 +671,8 @@ func TestDreamRoutineAuditsOnTurnError(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_dream/interrupt":
 			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_dream/inbox":
+			fmt.Fprint(w, `{"data":[]}`)
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}

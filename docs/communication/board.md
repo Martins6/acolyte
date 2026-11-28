@@ -182,9 +182,9 @@ an agent can never notify another agent directly.
   its session or admit (the token no longer owns the rows), and the turn is
   bounded at 8 minutes against a 10-minute claim lease, so a reclaimed
   promotion cannot be delivered twice. On a turn error or timeout the session
-  is interrupted and must go idle before the restrictive permissions and the
-  post binding are lifted; if the interrupt or the idle wait cannot be
-  confirmed, both stay in place (fail closed). If the recorded session was deleted,
+  is interrupted and must go idle *and* the admitted input must leave the
+  inbox before the restrictive permissions and the post binding are lifted; if
+  any of those cannot be confirmed, both stay in place (fail closed). If the recorded session was deleted,
   stale reconciliation treats the marker as absent and reclaims the pings
   instead of blocking every later promotion. The agent's reply can reach the
   user channel.
