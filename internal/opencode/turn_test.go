@@ -121,6 +121,107 @@ func TestRunUserTurnExplicitShortTimeoutCancels(t *testing.T) {
 	}
 }
 
+func TestAdmitSyntheticTurnHonorsTimeout(t *testing.T) {
+	t.Parallel()
+
+	client := NewClient("http://opencode.test", "")
+	client.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})
+
+	_, err := client.AdmitSyntheticTurn(context.Background(), "ses_x", SyntheticEvent{
+		Text: "board ping", Delivery: "queue",
+	}, TurnConfig{Timeout: 20 * time.Millisecond})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("AdmitSyntheticTurn() error = %v, want deadline exceeded", err)
+	}
+}
+
+func TestAdmitSyntheticTurnCreatesSessionWithoutWaiting(t *testing.T) {
+	t.Parallel()
+
+	var syntheticBody map[string]any
+	calls := 0
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session":
+			fmt.Fprint(w, `{"data":{"id":"ses_new","agent":"build"}}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_new/synthetic":
+			syntheticBody = decodeBody(t, r)
+			fmt.Fprint(w, `{"data":{"id":"msg_in","sessionID":"ses_new","type":"synthetic"}}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	result, err := client.AdmitSyntheticTurn(context.Background(), "", SyntheticEvent{
+		Text:        "board ping",
+		Description: "Board automation",
+		Metadata:    map[string]any{"channel": "agent-board"},
+		Delivery:    "queue",
+	}, TurnConfig{Workspace: "/ws"})
+	if err != nil {
+		t.Fatalf("AdmitSyntheticTurn() error: %v", err)
+	}
+	if result.SessionID != "ses_new" || result.InputID != "msg_in" {
+		t.Errorf("result = %+v", result)
+	}
+	if calls != 2 {
+		t.Errorf("requests = %d, want 2 (create + synthetic, no wait)", calls)
+	}
+	if syntheticBody["text"] != "board ping" || syntheticBody["delivery"] != "queue" {
+		t.Errorf("synthetic body = %+v", syntheticBody)
+	}
+	metadata, _ := syntheticBody["metadata"].(map[string]any)
+	if metadata["channel"] != "agent-board" {
+		t.Errorf("metadata = %+v", metadata)
+	}
+}
+
+func TestAdmitSyntheticTurnAppliesPermissions(t *testing.T) {
+	t.Parallel()
+
+	var patchBody map[string]any
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session":
+			fmt.Fprint(w, `{"data":{"id":"ses_new","agent":"build"}}`)
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/session/ses_new":
+			patchBody = decodeBody(t, r)
+			fmt.Fprint(w, `{"data":{"id":"ses_new","agent":"build"}}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_new/synthetic":
+			fmt.Fprint(w, `{"data":{"id":"msg_in","sessionID":"ses_new","type":"synthetic"}}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	_, err := client.AdmitSyntheticTurn(context.Background(), "", SyntheticEvent{
+		Text: "board ping", Delivery: "queue",
+	}, TurnConfig{
+		Workspace: "/ws",
+		Permissions: []PermissionRule{
+			{Action: "*", Resource: "*", Effect: PermissionDeny},
+			{Action: "board_read", Resource: "*", Effect: PermissionAllow},
+		},
+	})
+	if err != nil {
+		t.Fatalf("AdmitSyntheticTurn() error: %v", err)
+	}
+	rules, ok := patchBody["permissions"].([]any)
+	if !ok || len(rules) != 2 {
+		t.Fatalf("permission patch = %+v", patchBody)
+	}
+	first, _ := rules[0].(map[string]any)
+	if first["action"] != "*" || first["effect"] != "deny" {
+		t.Errorf("first permission rule = %+v", first)
+	}
+}
+
 func TestCollectDeliveredReturnsCompletedTurn(t *testing.T) {
 	t.Parallel()
 
@@ -431,6 +532,8 @@ func TestRunSyntheticTurnRestoresPermissionsOnTurnError(t *testing.T) {
 
 	restrict := []PermissionRule{{Action: "*", Resource: "*", Effect: PermissionDeny}}
 	var patches [][]PermissionRule
+	interrupts := 0
+	waits := 0
 
 	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -448,7 +551,17 @@ func TestRunSyntheticTurnRestoresPermissionsOnTurnError(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_x/synthetic":
 			fmt.Fprint(w, `{"data":{"id":"msg_ev","sessionID":"ses_x","type":"synthetic"}}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/experimental/session/ses_x/wait":
-			http.Error(w, "wait failed", http.StatusInternalServerError)
+			waits++
+			if waits == 1 {
+				http.Error(w, "wait failed", http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_x/interrupt":
+			interrupts++
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_x/inbox":
+			fmt.Fprint(w, `{"data":[]}`)
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -467,6 +580,194 @@ func TestRunSyntheticTurnRestoresPermissionsOnTurnError(t *testing.T) {
 	}
 	if !reflect.DeepEqual(patches[1], []PermissionRule{}) {
 		t.Errorf("restored rules = %+v, want empty ruleset", patches[1])
+	}
+	if interrupts != 1 {
+		t.Errorf("interrupt calls = %d, want 1 before restoring permissions", interrupts)
+	}
+}
+
+func TestRunSyntheticTurnKeepsPermissionsWhenInterruptFails(t *testing.T) {
+	t.Parallel()
+
+	restrict := []PermissionRule{{Action: "*", Resource: "*", Effect: PermissionDeny}}
+	var patches [][]PermissionRule
+
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_x":
+			fmt.Fprint(w, `{"data":{"id":"ses_x","agent":"build"}}`)
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/session/ses_x":
+			var body struct {
+				Permissions []PermissionRule `json:"permissions"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode permissions: %v", err)
+			}
+			patches = append(patches, body.Permissions)
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_x/synthetic":
+			fmt.Fprint(w, `{"data":{"id":"msg_ev","sessionID":"ses_x","type":"synthetic"}}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/experimental/session/ses_x/wait":
+			http.Error(w, "wait failed", http.StatusInternalServerError)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_x/interrupt":
+			http.Error(w, "interrupt failed", http.StatusInternalServerError)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	_, err := client.RunSyntheticTurn(context.Background(), "ses_x", SyntheticEvent{Text: "event"}, TurnConfig{
+		Workspace:   "/ws",
+		Permissions: restrict,
+	})
+	if err == nil || !errors.Is(err, ErrInteractionUnsettled) {
+		t.Fatalf("RunSyntheticTurn() error = %v, want ErrInteractionUnsettled", err)
+	}
+	if len(patches) != 1 {
+		t.Fatalf("permission PATCHes = %d, want only the restriction (fail closed)", len(patches))
+	}
+}
+
+func TestRunSyntheticTurnKeepsPermissionsWhenSettleFails(t *testing.T) {
+	t.Parallel()
+
+	restrict := []PermissionRule{{Action: "*", Resource: "*", Effect: PermissionDeny}}
+	var patches [][]PermissionRule
+
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_x":
+			fmt.Fprint(w, `{"data":{"id":"ses_x","agent":"build"}}`)
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/session/ses_x":
+			var body struct {
+				Permissions []PermissionRule `json:"permissions"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode permissions: %v", err)
+			}
+			patches = append(patches, body.Permissions)
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_x/synthetic":
+			fmt.Fprint(w, `{"data":{"id":"msg_ev","sessionID":"ses_x","type":"synthetic"}}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/experimental/session/ses_x/wait":
+			http.Error(w, "wait failed", http.StatusInternalServerError)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_x/interrupt":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	_, err := client.RunSyntheticTurn(context.Background(), "ses_x", SyntheticEvent{Text: "event"}, TurnConfig{
+		Workspace:   "/ws",
+		Permissions: restrict,
+	})
+	if err == nil || !errors.Is(err, ErrInteractionUnsettled) {
+		t.Fatalf("RunSyntheticTurn() error = %v, want ErrInteractionUnsettled", err)
+	}
+	if len(patches) != 1 {
+		t.Fatalf("permission PATCHes = %d, want only the restriction (fail closed)", len(patches))
+	}
+}
+
+func TestRunSyntheticTurnKeepsPermissionsWhenInputStaysQueued(t *testing.T) {
+	t.Parallel()
+
+	restrict := []PermissionRule{{Action: "*", Resource: "*", Effect: PermissionDeny}}
+	var patches [][]PermissionRule
+	waits := 0
+
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_x":
+			fmt.Fprint(w, `{"data":{"id":"ses_x","agent":"build"}}`)
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/session/ses_x":
+			var body struct {
+				Permissions []PermissionRule `json:"permissions"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode permissions: %v", err)
+			}
+			patches = append(patches, body.Permissions)
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_x/synthetic":
+			fmt.Fprint(w, `{"data":{"id":"msg_ev","sessionID":"ses_x","type":"synthetic"}}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/experimental/session/ses_x/wait":
+			waits++
+			if waits == 1 {
+				http.Error(w, "wait failed", http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_x/interrupt":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_x/inbox":
+			fmt.Fprint(w, `{"data":[{"id":"msg_ev","sessionID":"ses_x","type":"synthetic"}]}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	_, err := client.RunSyntheticTurn(context.Background(), "ses_x", SyntheticEvent{Text: "event"}, TurnConfig{
+		Workspace:   "/ws",
+		Permissions: restrict,
+	})
+	if err == nil || !errors.Is(err, ErrInteractionUnsettled) {
+		t.Fatalf("RunSyntheticTurn() error = %v, want ErrInteractionUnsettled", err)
+	}
+	if len(patches) != 1 {
+		t.Fatalf("permission PATCHes = %d, want only the restriction (fail closed)", len(patches))
+	}
+}
+
+func TestRunSyntheticTurnFailsClosedOnAmbiguousAdmission(t *testing.T) {
+	t.Parallel()
+
+	restrict := []PermissionRule{{Action: "*", Resource: "*", Effect: PermissionDeny}}
+	var patches [][]PermissionRule
+	interrupts := 0
+
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_x":
+			fmt.Fprint(w, `{"data":{"id":"ses_x","agent":"build"}}`)
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/session/ses_x":
+			var body struct {
+				Permissions []PermissionRule `json:"permissions"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode permissions: %v", err)
+			}
+			patches = append(patches, body.Permissions)
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_x/synthetic":
+			http.Error(w, "gateway timeout", http.StatusBadGateway)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/experimental/session/ses_x/wait":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_x/interrupt":
+			interrupts++
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	_, err := client.RunSyntheticTurn(context.Background(), "ses_x", SyntheticEvent{Text: "event"}, TurnConfig{
+		Workspace:   "/ws",
+		Permissions: restrict,
+	})
+	if err == nil || !errors.Is(err, ErrInteractionUnsettled) {
+		t.Fatalf("RunSyntheticTurn() error = %v, want ErrInteractionUnsettled", err)
+	}
+	if interrupts != 1 {
+		t.Errorf("interrupt calls = %d, want 1", interrupts)
+	}
+	if len(patches) != 1 {
+		t.Fatalf("permission PATCHes = %d, want only the restriction (fail closed)", len(patches))
 	}
 }
 

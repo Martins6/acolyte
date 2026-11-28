@@ -326,6 +326,9 @@ func TestInboxPending(t *testing.T) {
 	if pending, err := client.InboxPending(context.Background(), "ses_x", "msg_pending"); err != nil || !pending {
 		t.Errorf("InboxPending = %v, %v; want true, nil", pending, err)
 	}
+	if pending, err := client.InboxHasPending(context.Background(), "ses_x"); err != nil || !pending {
+		t.Errorf("InboxHasPending = %v, %v; want true, nil", pending, err)
+	}
 	if pending, err := client.InboxPending(context.Background(), "ses_x", "msg_other"); err != nil || pending {
 		t.Errorf("InboxPending = %v, %v; want false, nil", pending, err)
 	}
@@ -496,6 +499,8 @@ func TestRunSyntheticTurnFailsFastWhenTruncated(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_new/inbox":
 			// Not pending: the marker was delivered and is buried.
 			fmt.Fprint(w, `{"data":[]}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_new/interrupt":
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)

@@ -43,6 +43,11 @@ func promptOutcomeUnknown(err error) bool {
 	return true
 }
 
+// PromptOutcomeUnknown reports whether an admission error might have
+// delivered the prompt. Callers that must not duplicate an admission keep
+// their claim when this is true and reconcile before retrying.
+func PromptOutcomeUnknown(err error) bool { return promptOutcomeUnknown(err) }
+
 // syntheticRecheckGap is how long to pause before re-waiting when a queued
 // input has not been delivered yet (a var so tests can shorten it).
 var syntheticRecheckGap = 2 * time.Second
@@ -93,6 +98,11 @@ type TurnConfig struct {
 	// held and before the input is admitted. Callers use it to fence a stale
 	// owner (for example an expired route claim) before OpenCode accepts work.
 	OnLockAcquired func() error
+	// OnSession, when non-nil, is called by AdmitSyntheticTurn after the
+	// session is created or resolved and before the synthetic event is
+	// admitted. Fire-and-forget callers persist the session ID here so a
+	// stale retry can reconcile the session's history.
+	OnSession func(sessionID string) error
 }
 
 // SyntheticEvent is an external/background event admitted to a session
@@ -318,6 +328,8 @@ func (c *Client) RunSyntheticTurn(ctx context.Context, sessionID string, ev Synt
 	stopSettler := func() error { return nil }
 	settlerStarted := false
 	settlerStopped := false
+	admitted := false
+	markerID := ""
 	restore := func() error { return nil }
 	// Cleanup order matters: stop the poller before restoring the session's
 	// previous permissions, and keep the session lock until both are done.
@@ -325,6 +337,27 @@ func (c *Client) RunSyntheticTurn(ctx context.Context, sessionID string, ev Synt
 		if settlerStarted && !settlerStopped {
 			if stopErr := stopSettler(); stopErr != nil {
 				err = errors.Join(err, stopErr)
+			}
+		}
+		if err != nil && (admitted || promptWasAmbiguous(err)) {
+			// Cancelling the client wait does not prove OpenCode stopped the
+			// turn. Interrupt it before lifting the per-turn restrictions; if
+			// the interrupt cannot be confirmed, leave the safer rules in
+			// place (fail closed).
+			if markerID == "" {
+				// Admission was ambiguous and no input id is available, so the
+				// queue cannot be checked. Stop the turn if possible, but keep
+				// the restrictions either way.
+				if interruptErr := c.interruptTurn(ctx, info.ID, ""); interruptErr != nil {
+					err = errors.Join(err, interruptErr)
+				} else {
+					err = errors.Join(err, fmt.Errorf("%w: ambiguous admission without an input id", ErrInteractionUnsettled))
+				}
+				return
+			}
+			if interruptErr := c.interruptTurn(ctx, info.ID, markerID); interruptErr != nil {
+				err = errors.Join(err, interruptErr)
+				return
 			}
 		}
 		if restoreErr := restore(); restoreErr != nil {
@@ -364,13 +397,22 @@ func (c *Client) RunSyntheticTurn(ctx context.Context, sessionID string, ev Synt
 	stopEvents := c.startEventObserver(turnCtx, info.ID, cfg.OnEvent)
 	defer stopEvents()
 
+	if cfg.OnSession != nil {
+		if err := cfg.OnSession(info.ID); err != nil {
+			return &TurnResult{SessionID: info.ID}, turnCause(turnCtx, fmt.Errorf("opencode: record session: %w", err))
+		}
+	}
+
 	item, err := c.Synthetic(turnCtx, info.ID, ev.Text, ev.Description, ev.Metadata, ev.Delivery)
 	if err != nil {
+		markerID = inboxID(item)
 		return &TurnResult{SessionID: info.ID, InputID: inboxID(item)}, &PromptError{
 			Err:       turnCause(turnCtx, err),
 			Ambiguous: promptOutcomeUnknown(err),
 		}
 	}
+	admitted = true
+	markerID = item.ID
 	if err := admitInput(cfg, info.ID, item); err != nil {
 		return &TurnResult{SessionID: info.ID, InputID: inboxID(item)}, turnCause(turnCtx, err)
 	}
@@ -403,6 +445,41 @@ func inboxID(item *InboxItem) string {
 		return ""
 	}
 	return item.ID
+}
+
+// AdmitSyntheticTurn ensures the session and admits one synthetic event
+// without waiting for the agent loop to finish. Callers use it for
+// fire-and-forget background work, such as board automation. Delivery should
+// be "queue" so an in-flight turn is not interrupted.
+func (c *Client) AdmitSyntheticTurn(ctx context.Context, sessionID string, ev SyntheticEvent, cfg TurnConfig) (*TurnResult, error) {
+	if cfg.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, cfg.Timeout)
+		defer cancel()
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	info, _, err := c.getOrCreateSession(ctx, sessionID, cfg)
+	if err != nil {
+		return nil, err
+	}
+	// Admission-only turns own a dedicated session (board automation), so the
+	// ruleset is applied and left in place instead of being restored after a
+	// collected turn.
+	if cfg.Permissions != nil {
+		if err := c.SetSessionPermissions(ctx, info.ID, cfg.Permissions); err != nil {
+			return &TurnResult{SessionID: info.ID}, fmt.Errorf("opencode: apply session permissions: %w", err)
+		}
+	}
+	if cfg.OnSession != nil {
+		if err := cfg.OnSession(info.ID); err != nil {
+			return &TurnResult{SessionID: info.ID}, fmt.Errorf("opencode: record session: %w", err)
+		}
+	}
+	item, err := c.Synthetic(ctx, info.ID, ev.Text, ev.Description, ev.Metadata, ev.Delivery)
+	if err != nil {
+		return &TurnResult{SessionID: info.ID, InputID: inboxID(item)}, err
+	}
+	return &TurnResult{SessionID: info.ID, InputID: inboxID(item)}, nil
 }
 
 // admitInput hands the newly admitted marker to the caller's persistence hook.
@@ -495,6 +572,53 @@ func turnCause(ctx context.Context, err error) error {
 // permissionRestoreTimeout bounds the restore call after a turn; it must not
 // inherit the turn's canceled/deadline context.
 var permissionRestoreTimeout = 10 * time.Second
+
+// promptWasAmbiguous reports an admission error that may still have queued the
+// input, so the remote turn may run even though the client saw an error.
+func promptWasAmbiguous(err error) bool {
+	var promptErr *PromptError
+	return errors.As(err, &promptErr) && promptErr.Ambiguous
+}
+
+// interruptTimeout bounds the interrupt call and interruptSettleTimeout bounds
+// the idle wait that follows; neither may inherit the turn's expired context.
+var (
+	interruptTimeout       = 10 * time.Second
+	interruptSettleTimeout = 10 * time.Second
+)
+
+// interruptTurn stops an admitted turn and waits until the session is idle and
+// the admitted input is no longer queued before its per-turn restrictions are
+// lifted. A missing session needs no interrupt. A failed interrupt, an
+// unsettled session, or a still-queued input is surfaced so the caller keeps
+// the restrictive rules and the post binding in place (fail closed).
+func (c *Client) interruptTurn(ctx context.Context, sessionID, markerID string) error {
+	interruptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptTimeout)
+	defer cancel()
+	if err := c.Interrupt(interruptCtx, sessionID); err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.Status == 404 {
+			return nil
+		}
+		return fmt.Errorf("%w: interrupt session %s: %v", ErrInteractionUnsettled, sessionID, err)
+	}
+	settleCtx, settleCancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSettleTimeout)
+	defer settleCancel()
+	if err := c.Wait(settleCtx, sessionID); err != nil {
+		return fmt.Errorf("%w: session %s did not settle after interrupt: %v", ErrInteractionUnsettled, sessionID, err)
+	}
+	if markerID == "" {
+		return nil
+	}
+	pending, err := c.InboxPending(settleCtx, sessionID, markerID)
+	if err != nil {
+		return fmt.Errorf("%w: check queued input %s: %v", ErrInteractionUnsettled, markerID, err)
+	}
+	if pending {
+		return fmt.Errorf("%w: input %s is still queued after interrupt", ErrInteractionUnsettled, markerID)
+	}
+	return nil
+}
 
 // restrictSession applies a per-turn permission ruleset and returns a restore
 // function. It is a no-op when permissions is nil, so ordinary user turns do

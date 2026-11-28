@@ -852,19 +852,38 @@ func (c *Client) NextInputID(ctx context.Context, sessionID, markerID string) (s
 // InboxPending reports whether the given inbox item is still awaiting
 // delivery to the session.
 func (c *Client) InboxPending(ctx context.Context, sessionID, itemID string) (bool, error) {
-	path := "/api/session/" + url.PathEscape(sessionID) + "/inbox"
-	var resp struct {
-		Data []InboxItem `json:"data"`
-	}
-	if err := c.do(ctx, http.MethodGet, path, nil, &resp); err != nil {
+	items, err := c.listInbox(ctx, sessionID)
+	if err != nil {
 		return false, err
 	}
-	for _, item := range resp.Data {
+	for _, item := range items {
 		if item.ID == itemID {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// InboxHasPending reports whether the session has any queued input. Stale
+// reconciliation uses it because a queued synthetic input does not appear in
+// the session's message history; without this check it could be admitted twice.
+func (c *Client) InboxHasPending(ctx context.Context, sessionID string) (bool, error) {
+	items, err := c.listInbox(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	return len(items) > 0, nil
+}
+
+func (c *Client) listInbox(ctx context.Context, sessionID string) ([]InboxItem, error) {
+	path := "/api/session/" + url.PathEscape(sessionID) + "/inbox"
+	var resp struct {
+		Data []InboxItem `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Data, nil
 }
 
 // FormInfo is a pending form owned by a session (OpenCode Form.Info). The

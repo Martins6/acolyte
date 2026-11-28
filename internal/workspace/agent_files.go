@@ -99,6 +99,105 @@ export default tool({
 })
 `
 
+const agentBoardReadTool = `import { tool } from "@opencode-ai/plugin"
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
+
+const execFileAsync = promisify(execFile)
+
+// A page holds the opening post plus 10 messages; entries are capped at
+// 200k runes, so 32 MiB leaves room for JSON escaping.
+const maxBuffer = 32 * 1024 * 1024
+const pageSize = "10"
+
+export default tool({
+  description:
+    "Read the latest messages of one internal board post as JSON. Page backwards with before.",
+  args: {
+    post: tool.schema.string().describe("Board post id"),
+    before: tool.schema
+      .number()
+      .optional()
+      .describe("Only messages older than this seq; omit for the latest page"),
+  },
+  async execute({ post, before }, context) {
+    const workspace = context.directory || process.env.ACOLYTE_WORKSPACE_PATH || process.cwd()
+    const binary = process.env.ACOLYTE_BIN || "acolyte"
+    const args = [
+      "board",
+      "show",
+      post,
+      "--limit",
+      pageSize,
+      "--workspace-folder",
+      workspace,
+    ]
+    if (before) {
+      args.push("--before", String(before))
+    }
+    if (context.sessionID) {
+      args.push("--session-id", context.sessionID)
+    }
+    args.push("--json")
+    try {
+      const { stdout } = await execFileAsync(binary, args, { maxBuffer })
+      return { content: (stdout || "{}").trim(), metadata: { post, workspace } }
+    } catch (error) {
+      const detail =
+        error && typeof error === "object" && "stderr" in error
+          ? String(error.stderr || "").trim()
+          : ""
+      throw new Error(detail || "acolyte board_read failed")
+    }
+  },
+})
+`
+
+const agentBoardReplyTool = `import { tool } from "@opencode-ai/plugin"
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
+
+const execFileAsync = promisify(execFile)
+
+// A reply echoes the stored entry and any quoted text; keep the same bound as
+// board_read.
+const maxBuffer = 32 * 1024 * 1024
+
+export default tool({
+  description: "Reply to one internal board post.",
+  args: {
+    post: tool.schema.string().describe("Board post id"),
+    text: tool.schema.string().describe("Message text"),
+    reply_to: tool.schema
+      .string()
+      .optional()
+      .describe("Optional entry id, prefix, or #seq to quote"),
+  },
+  async execute({ post, text, reply_to }, context) {
+    const workspace = context.directory || process.env.ACOLYTE_WORKSPACE_PATH || process.cwd()
+    const binary = process.env.ACOLYTE_BIN || "acolyte"
+    const args = ["board", "message", post, text, "--workspace-folder", workspace]
+    if (context.sessionID) {
+      args.push("--session-id", context.sessionID)
+    }
+    if (reply_to) {
+      args.push("--reply-to", reply_to)
+    }
+    args.push("--json")
+    try {
+      const { stdout } = await execFileAsync(binary, args, { maxBuffer })
+      return { content: (stdout || "{}").trim(), metadata: { post, workspace } }
+    } catch (error) {
+      const detail =
+        error && typeof error === "object" && "stderr" in error
+          ? String(error.stderr || "").trim()
+          : ""
+      throw new Error(detail || "acolyte board_reply failed")
+    }
+  },
+})
+`
+
 const agentUserContent = `# User Information
 
 [Critical information about the user will be filled here]

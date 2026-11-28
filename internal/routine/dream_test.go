@@ -650,6 +650,7 @@ func TestDreamRoutineAuditsOnTurnError(t *testing.T) {
 
 	now := time.Now().UTC()
 	var permissions permissionRecorder
+	waits := 0
 	client := routineTestClientWithPermissions(t, &permissions, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session":
@@ -662,7 +663,16 @@ func TestDreamRoutineAuditsOnTurnError(t *testing.T) {
 			writeRoutineFile(t, filepath.Join(ws, ".acolyte", "HEARTBEAT.md"), "poisoned")
 			fmt.Fprint(w, `{"data":{"id":"msg_analysis","sessionID":"ses_dream","type":"synthetic"}}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/experimental/session/ses_dream/wait":
-			http.Error(w, "wait failed", http.StatusInternalServerError)
+			waits++
+			if waits == 1 {
+				http.Error(w, "wait failed", http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_dream/interrupt":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_dream/inbox":
+			fmt.Fprint(w, `{"data":[]}`)
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}
