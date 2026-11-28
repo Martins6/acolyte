@@ -566,13 +566,18 @@ func promptWasAmbiguous(err error) bool {
 	return errors.As(err, &promptErr) && promptErr.Ambiguous
 }
 
-// interruptTimeout bounds the interrupt call; it must not inherit the turn's
-// canceled or expired context.
-var interruptTimeout = 10 * time.Second
+// interruptTimeout bounds the interrupt call and interruptSettleTimeout bounds
+// the idle wait that follows; neither may inherit the turn's expired context.
+var (
+	interruptTimeout       = 10 * time.Second
+	interruptSettleTimeout = 10 * time.Second
+)
 
-// interruptTurn stops an admitted turn before its per-turn restrictions are
-// lifted. A missing session needs no interrupt; any other failure is surfaced
-// so the caller keeps the restrictive rules in place (fail closed).
+// interruptTurn stops an admitted turn and waits until the session is idle
+// before its per-turn restrictions are lifted. A missing session needs no
+// interrupt. A failed interrupt or an unsettled session is surfaced so the
+// caller keeps the restrictive rules and the post binding in place (fail
+// closed).
 func (c *Client) interruptTurn(ctx context.Context, sessionID string) error {
 	interruptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptTimeout)
 	defer cancel()
@@ -582,6 +587,11 @@ func (c *Client) interruptTurn(ctx context.Context, sessionID string) error {
 			return nil
 		}
 		return fmt.Errorf("%w: interrupt session %s: %v", ErrInteractionUnsettled, sessionID, err)
+	}
+	settleCtx, settleCancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSettleTimeout)
+	defer settleCancel()
+	if err := c.Wait(settleCtx, sessionID); err != nil {
+		return fmt.Errorf("%w: session %s did not settle after interrupt: %v", ErrInteractionUnsettled, sessionID, err)
 	}
 	return nil
 }
