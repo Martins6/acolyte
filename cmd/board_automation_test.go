@@ -636,8 +636,11 @@ func TestBoardInboxPromote(t *testing.T) {
 			allowed[rule.Action] = true
 		}
 	}
-	if !allowed["board_read"] || !allowed["board_reply"] {
-		t.Errorf("promotion permissions missing board tools: %+v", rules)
+	if !allowed["board_read"] {
+		t.Errorf("promotion permissions missing board_read: %+v", rules)
+	}
+	if allowed["board_reply"] {
+		t.Errorf("promotion permissions must not allow board_reply: %+v", rules)
 	}
 	st := openBoardTestStore(t)
 	if _, ok, err := st.SessionBinding(context.Background(), "scribe", "ses_cli"); err != nil || ok {
@@ -659,6 +662,17 @@ func TestBoardInboxPromote(t *testing.T) {
 	}
 	if len(all) != 1 || all[0].PromotionSessionID != "ses_cli" || all[0].ReadAt == nil {
 		t.Errorf("promoted inbox row = %+v", all)
+	}
+}
+
+func TestBoardPromotionPromptIsReadOnly(t *testing.T) {
+	view := board.PostView{Post: board.Post{ID: "brd_x", Title: "title"}}
+	text := boardPromoteText(view, nil, "[[marker]]")
+	if strings.Contains(text, "board message") {
+		t.Errorf("promotion prompt tells the agent to post to the board:\n%s", text)
+	}
+	if !strings.Contains(text, "do not post to the board") {
+		t.Errorf("promotion prompt does not forbid board replies:\n%s", text)
 	}
 }
 

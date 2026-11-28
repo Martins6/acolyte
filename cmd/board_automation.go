@@ -257,6 +257,19 @@ func boardAutomationPermissions() []opencode.PermissionRule {
 	}
 }
 
+// boardPromotionPermissions keeps a promoted turn read-only on the board. The
+// session may hold private user history, so it must not be able to post that
+// history into a participant-visible post. The turn's answer goes to the user
+// channel instead; a later trusted turn can reply to the board normally.
+func boardPromotionPermissions() []opencode.PermissionRule {
+	return []opencode.PermissionRule{
+		{Action: "*", Resource: "*", Effect: opencode.PermissionDeny},
+		{Action: "board_read", Resource: "*", Effect: opencode.PermissionAllow},
+		// Some OpenCode builds namespace custom tools under "tool".
+		{Action: "tool", Resource: "board_read", Effect: opencode.PermissionAllow},
+	}
+}
+
 func (e *boardAutomationEngine) pause(ctx context.Context, agentID, postID, reason string) error {
 	if err := e.Board.PauseAutomation(ctx, agentID, postID, reason); err != nil {
 		return err

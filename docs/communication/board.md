@@ -166,9 +166,12 @@ an agent can never notify another agent directly.
 - `board inbox promote <post>` — explicit agent+human path: deliver the unread
   pings to the agent's main session through the normal inbox sink, mark them
   read, and record the session. The turn runs under deny-by-default permissions
-  (only board reads/replies), and a short-lived session binding confines those
-  reads and replies to the promoted post, so participant-written board text
-  cannot reach the main session's shell, edit, or network tools. An explicit
+  with only board reads allowed, and a short-lived session binding confines
+  those reads to the promoted post. It cannot post to the board: the main
+  session may hold private user history, and participant-written board text
+  must not be able to copy that history into a post. The turn's answer goes to
+  the user channel; a later trusted turn can reply to the board with the normal
+  tools. An explicit
   `--session-id` is rejected unless it
   belongs to the selected agent and is a main session; when omitted, a non-board
   session is selected (or a fresh one is created), never a dedicated automation

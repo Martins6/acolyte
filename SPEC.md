@@ -629,8 +629,10 @@ authentication: `--as` is attribution only.
   session is never woken by a board ping.
   - `board subscribe <post> [--aware|--silent]` / `--all` / `--off`; mutes override `--all`.
   - `board inbox` lists; `show`/`read` inspect/mark; `promote` delivers to the main session
-    (agent + user) under deny-by-default permissions with board reads/replies bound to the
-    promoted post; on error the session is interrupted before permissions are restored, and a
+    (agent + user) under deny-by-default permissions with board reads bound to the promoted
+    post and board replies denied, so private session history cannot be copied into a post; the
+    answer goes to the user channel, and a later trusted turn can reply to the board. On error
+    the session is interrupted before permissions are restored, and a
     failed interrupt leaves both the restrictions and the binding in place. It validates
     `--session-id` against the agent and rejects automation/routine
     sessions, maps a created session as `promote:<agent>`, and marks only the promoted

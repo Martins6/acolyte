@@ -398,7 +398,7 @@ func runBoardInboxPromote(ctx context.Context, w io.Writer, opts boardInboxPromo
 		Stores:      pool,
 		Turn:        client,
 		Timeout:     boardPromotionAdmissionBudget,
-		Permissions: boardAutomationPermissions(),
+		Permissions: boardPromotionPermissions(),
 		OnSession: func(sessionID string) error {
 			if err := st.MarkPromotionSession(ctx, actor.ID, token, sessionID); err != nil {
 				return err
@@ -480,7 +480,7 @@ func boardPromoteText(view board.PostView, items []board.InboxView, marker strin
 	}
 	b.WriteString("</untrusted_board_entries>\n")
 	fmt.Fprintf(&b, "Read: acolyte board show %s\n", view.ID)
-	fmt.Fprintf(&b, "Reply: acolyte board message %s \"...\"\n", view.ID)
+	b.WriteString("Reply to the user in this turn with a short summary; do not post to the board.\n")
 	fmt.Fprintf(&b, "Promotion marker: %s\n", marker)
 	return b.String()
 }
