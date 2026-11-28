@@ -908,6 +908,77 @@ func TestBoardInboxPromoteReclaimsDeletedSession(t *testing.T) {
 	}
 }
 
+func TestBoardAutomationRetainsStaleClaimWithQueuedInput(t *testing.T) {
+	setupBoardCLI(t)
+	fake := &fakeCLITurn{inboxPending: map[string]bool{"ses_cli": true}}
+	withFakeTurn(t, fake)
+	valet := boardTarget{AgentName: "valet"}
+	scribe := boardTarget{AgentName: "scribe"}
+	ctx := context.Background()
+
+	result, _ := runBoardPostCLI(t, boardPostOptions{
+		Target: valet,
+		Text:   "queued claim",
+		With:   []string{"scribe"},
+		JSON:   true,
+	})
+	if err := runBoardAutomate(ctx, &bytes.Buffer{}, boardAutomateOptions{
+		Target: scribe,
+		Post:   result.Post.ID,
+	}); err != nil {
+		t.Fatalf("runBoardAutomate() error: %v", err)
+	}
+
+	st := openBoardTestStore(t)
+	entry, err := st.AppendMessage(ctx, board.AgentActor("valet"), result.Post.ID, board.AppendMessageInput{
+		Text: "queued automation",
+	})
+	if err != nil {
+		t.Fatalf("AppendMessage() error: %v", err)
+	}
+	if _, err := st.Enqueue(ctx, entry); err != nil {
+		t.Fatalf("Enqueue() error: %v", err)
+	}
+	if _, _, err := st.ClaimPendingAutomated(ctx, "scribe", result.Post.ID, "claim-1", time.Minute); err != nil {
+		t.Fatalf("ClaimPendingAutomated() error: %v", err)
+	}
+	if ok, err := st.ReserveAutomationTurnForEntry(ctx, "scribe", result.Post.ID, entry.ID, 2*time.Minute, 20); err != nil || !ok {
+		t.Fatalf("ReserveAutomationTurnForEntry() = %v, %v", ok, err)
+	}
+	if _, err := st.DB().Exec(
+		`UPDATE brd_automations SET session_id = 'ses_cli', last_turn_at = ?
+		 WHERE agent_id = 'scribe' AND post_id = ?`,
+		time.Now().Add(-time.Hour).UTC(), result.Post.ID,
+	); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	if _, err := st.DB().Exec(
+		`UPDATE brd_inbox SET claimed_at = ? WHERE agent_id = 'scribe' AND entry_id = ?`,
+		time.Now().Add(-time.Hour).UTC(), entry.ID,
+	); err != nil {
+		t.Fatalf("age claim: %v", err)
+	}
+	fake.bySession = map[string][]opencode.Message{"ses_cli": {}}
+
+	var out bytes.Buffer
+	if err := runBoardInbox(ctx, &out, boardInboxOptions{Target: scribe, Retry: true}); err != nil {
+		t.Fatalf("runBoardInbox(retry) error: %v", err)
+	}
+	if fake.synthCalls != 0 {
+		t.Errorf("queued claim admitted again: %d calls", fake.synthCalls)
+	}
+	if !strings.Contains(out.String(), "has queued input") {
+		t.Errorf("output = %q, want the inconclusive-queue warning", out.String())
+	}
+	unread, err := st.Inbox(ctx, "scribe", false)
+	if err != nil {
+		t.Fatalf("Inbox() error: %v", err)
+	}
+	if len(unread) != 1 || unread[0].EntryID != entry.ID {
+		t.Errorf("unread = %+v, want the entry retained", unread)
+	}
+}
+
 func TestBoardInboxPromoteReconcilesStaleClaim(t *testing.T) {
 	setupBoardCLI(t)
 	fake := &fakeCLITurn{}
@@ -976,5 +1047,72 @@ func TestBoardInboxPromoteReconcilesStaleClaim(t *testing.T) {
 	}
 	if len(inbox) != 0 {
 		t.Errorf("unread inbox after reconcile = %+v", inbox)
+	}
+}
+
+func TestBoardInboxPromoteRetainsStaleClaimWithQueuedInput(t *testing.T) {
+	setupBoardCLI(t)
+	fake := &fakeCLITurn{
+		inboxPending: map[string]bool{"ses_cli": true},
+		bySession:    map[string][]opencode.Message{"ses_cli": {}},
+	}
+	withFakeTurn(t, fake)
+	valet := boardTarget{AgentName: "valet"}
+	scribe := boardTarget{AgentName: "scribe"}
+	ctx := context.Background()
+
+	result, _ := runBoardPostCLI(t, boardPostOptions{
+		Target: valet,
+		Text:   "queued promotion",
+		With:   []string{"scribe"},
+		JSON:   true,
+	})
+	if err := runBoardSubscribe(ctx, &bytes.Buffer{}, boardSubscribeOptions{
+		Target: scribe,
+		Post:   result.Post.ID,
+		Aware:  true,
+	}); err != nil {
+		t.Fatalf("runBoardSubscribe() error: %v", err)
+	}
+	if err := runBoardMessage(ctx, &bytes.Buffer{}, boardMessageOptions{
+		Target: valet,
+		Post:   result.Post.ID,
+		Text:   "ping",
+	}); err != nil {
+		t.Fatalf("runBoardMessage() error: %v", err)
+	}
+
+	st := openBoardTestStore(t)
+	token := "promote-token"
+	entryIDs, err := st.ClaimPromotion(ctx, "scribe", result.Post.ID, token, boardPromotionMarker(token))
+	if err != nil || len(entryIDs) != 1 {
+		t.Fatalf("ClaimPromotion() = %v, %v", entryIDs, err)
+	}
+	if err := st.MarkPromotionSession(ctx, "scribe", token, "ses_cli"); err != nil {
+		t.Fatalf("MarkPromotionSession() error: %v", err)
+	}
+	if _, err := st.DB().Exec(
+		`UPDATE brd_inbox SET promotion_claimed_at = ? WHERE agent_id = 'scribe' AND post_id = ?`,
+		time.Now().Add(-time.Hour).UTC(), result.Post.ID,
+	); err != nil {
+		t.Fatalf("age promotion claim: %v", err)
+	}
+
+	err = runBoardInboxPromote(ctx, &bytes.Buffer{}, boardInboxPromoteOptions{
+		Target: scribe,
+		Post:   result.Post.ID,
+	})
+	if err == nil || !strings.Contains(err.Error(), "has queued input") {
+		t.Fatalf("runBoardInboxPromote() error = %v, want inconclusive-queue error", err)
+	}
+	if fake.synthCalls != 0 {
+		t.Errorf("queued promotion admitted again: %d calls", fake.synthCalls)
+	}
+	unread, err := st.Inbox(ctx, "scribe", false)
+	if err != nil {
+		t.Fatalf("Inbox() error: %v", err)
+	}
+	if len(unread) != 1 || unread[0].EntryID != entryIDs[0] {
+		t.Errorf("unread = %+v, want the entry retained", unread)
 	}
 }

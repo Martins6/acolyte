@@ -27,6 +27,8 @@ type fakeCLITurn struct {
 	bySession        map[string][]opencode.Message
 	exports          map[string]json.RawMessage
 	messageTruncated bool
+	inboxPending     map[string]bool
+	inboxErr         error
 
 	userSessionID string
 	userText      string
@@ -102,6 +104,13 @@ func (f *fakeCLITurn) SessionMessages(_ context.Context, sessionID string, _ int
 		return f.bySession[sessionID], f.messageTruncated, f.messageErr
 	}
 	return f.messages, f.messageTruncated, f.messageErr
+}
+
+func (f *fakeCLITurn) InboxHasPending(_ context.Context, sessionID string) (bool, error) {
+	if f.inboxErr != nil {
+		return false, f.inboxErr
+	}
+	return f.inboxPending[sessionID], nil
 }
 
 func (f *fakeCLITurn) ListSessions(context.Context) ([]opencode.SessionInfo, error) {

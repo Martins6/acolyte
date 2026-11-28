@@ -354,6 +354,17 @@ func runBoardInboxPromote(ctx context.Context, w io.Writer, opts boardInboxPromo
 			case truncated:
 				return fmt.Errorf("board: promotion session %s history is truncated; cannot reconcile", staleSession)
 			default:
+				// A queued promotion has not reached the message history yet.
+				// If the session still has anything queued, the original
+				// admission may be pending: retain the claim instead of
+				// promoting the pings again.
+				pending, pendingErr := client.InboxHasPending(ctx, staleSession)
+				if pendingErr != nil && !isBoardSessionNotFound(pendingErr) {
+					return pendingErr
+				}
+				if pendingErr == nil && pending {
+					return fmt.Errorf("board: promotion session %s has queued input; cannot reconcile", staleSession)
+				}
 				if err := st.ReclaimPromotion(ctx, actor.ID, stale, staleToken); err != nil {
 					return err
 				}

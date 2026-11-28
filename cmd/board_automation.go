@@ -31,6 +31,7 @@ const (
 type boardTurnAdmitter interface {
 	AdmitSyntheticTurn(ctx context.Context, sessionID string, ev opencode.SyntheticEvent, cfg opencode.TurnConfig) (*opencode.TurnResult, error)
 	SessionMessages(ctx context.Context, sessionID string, maxPages int) ([]opencode.Message, bool, error)
+	InboxHasPending(ctx context.Context, sessionID string) (bool, error)
 }
 
 type boardAutomationEngine struct {
@@ -122,6 +123,16 @@ func (e *boardAutomationEngine) processPost(ctx context.Context, agentID, postID
 			// The marker may be outside the scanned window. Do not re-admit
 			// without proof; retain the claim for a later reconciliation.
 			return false, fmt.Errorf("board: automation session %s history is truncated; cannot reconcile entry %s", sessionID, entry.ID)
+		}
+		// A queued input has not reached the message history yet. If the
+		// session still has anything queued, the original admission may be
+		// pending: retain the claim instead of admitting it again.
+		pending, pendingErr := e.Turn.InboxHasPending(ctx, sessionID)
+		if pendingErr != nil {
+			return false, pendingErr
+		}
+		if pending {
+			return false, fmt.Errorf("board: automation session %s has queued input; cannot reconcile entry %s", sessionID, entry.ID)
 		}
 	}
 

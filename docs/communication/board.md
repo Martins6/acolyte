@@ -179,7 +179,9 @@ an agent can never notify another agent directly.
   session. A created session is mapped as `promote:<agent>` so later promotions
   reuse it. Only the pings in the promotion snapshot are marked; pings queued
   afterwards stay unread. A stale or failed promotion is reconciled by its
-  marker before retrying. A promotion whose claim was reclaimed cannot record
+  marker before retrying. A queued promotion is not in the message history, so
+  a non-empty session queue retains the claim instead of reclaiming it.
+  A promotion whose claim was reclaimed cannot record
   its session or admit (the token no longer owns the rows); recording the
   session also renews the claim lease, and the turn is bounded at 8 minutes
   against that 10-minute lease, so a reclaimed promotion cannot be delivered
@@ -228,7 +230,9 @@ for that post. It does not affect other participants.
   entry marker before retrying, so the same ping is not admitted twice. A claim
   is takeover-eligible after 10 minutes; the admission request itself is bounded
   to 5 minutes, so a second process cannot retry a request the first one may
-  still have in flight. Immediately before admission the claim token is renewed;
+  still have in flight. If the session still has any queued input, the claim is
+  retained: a queued synthetic input has not reached the message history yet,
+  so it cannot be treated as absent. Immediately before admission the claim token is renewed;
   a token that no longer owns the entry aborts the turn instead of admitting a
   ping another process now owns.
 - Turn reservations are per inbox entry: a retry of the same entry reuses its

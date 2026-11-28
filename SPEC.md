@@ -650,8 +650,8 @@ authentication: `--as` is attribution only.
   `before` for older pages). Entries are
   admitted with `delivery:"queue"` and `channel:"agent-board"`; the final turn text is not
   delivered. Pings are claimed atomically; the session ID is persisted before admission; stale
-  claims reconcile via the entry marker, and truncated history retains the claim rather than
-  re-admitting. Cap 20 turns, 30s cooldown, skip self-authored entries, pause + `brd_alerts` on
+  claims reconcile via the entry marker, and truncated history or a non-empty session inbox
+  retains the claim rather than re-admitting. Cap 20 turns, 30s cooldown, skip self-authored entries, pause + `brd_alerts` on
   cap/error.
 - **Config:** `communication.board: {"mode":"skill"|"disable","args":{"heartbeat":bool}}`; default
   `disable`. `skill` installs `.agents/skills/board/SKILL.md` plus `AGENTS.md`/`.acolyte/CONFIG.md`

@@ -326,6 +326,9 @@ func TestInboxPending(t *testing.T) {
 	if pending, err := client.InboxPending(context.Background(), "ses_x", "msg_pending"); err != nil || !pending {
 		t.Errorf("InboxPending = %v, %v; want true, nil", pending, err)
 	}
+	if pending, err := client.InboxHasPending(context.Background(), "ses_x"); err != nil || !pending {
+		t.Errorf("InboxHasPending = %v, %v; want true, nil", pending, err)
+	}
 	if pending, err := client.InboxPending(context.Background(), "ses_x", "msg_other"); err != nil || pending {
 		t.Errorf("InboxPending = %v, %v; want false, nil", pending, err)
 	}
