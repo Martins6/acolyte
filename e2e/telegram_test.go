@@ -52,13 +52,32 @@ func TestTelegramDaemonEmulatorEndToEnd(t *testing.T) {
 	}
 
 	update := server.SendText(42, 42, "e2e", "Reply with exactly: ACOLYTE-TG-E2E-OK")
+	const canary = "ACOLYTE-TG-E2E-OK"
+	findReply := func(messages []telegramtest.SentMessage) (telegramtest.SentMessage, bool) {
+		for _, message := range messages {
+			if strings.Contains(message.Text, canary) {
+				return message, true
+			}
+		}
+		return telegramtest.SentMessage{}, false
+	}
 	messages, err := server.WaitForChatMessages(ctx, 42, 1)
 	if err != nil {
 		t.Fatalf("wait for Telegram reply\nstdout:\n%s\nstderr:\n%s\nerror: %v", stdout(), stderr(), err)
 	}
-	reply := messages[0]
-	if !strings.Contains(reply.Text, "ACOLYTE-TG-E2E-OK") {
-		t.Fatalf("reply = %q, want canary\nstdout:\n%s\nstderr:\n%s", reply.Text, stdout(), stderr())
+	reply, found := findReply(messages)
+	if !found {
+		// The daemon sends a durable admission acknowledgement first.
+		waitCtx, cancelWait := context.WithTimeout(ctx, 2*time.Minute)
+		messages, err = server.WaitForChatMessages(waitCtx, 42, 2)
+		cancelWait()
+		if err != nil {
+			t.Fatalf("wait for Telegram reply\nstdout:\n%s\nstderr:\n%s\nerror: %v", stdout(), stderr(), err)
+		}
+		reply, found = findReply(messages)
+	}
+	if !found {
+		t.Fatalf("no canary reply in %+v\nstdout:\n%s\nstderr:\n%s", messages, stdout(), stderr())
 	}
 	if reply.ReplyTo == nil || *reply.ReplyTo != int64(update.Message.ID) {
 		t.Errorf("reply_to = %v, want %d", reply.ReplyTo, update.Message.ID)
@@ -76,7 +95,10 @@ func TestTelegramDaemonEmulatorEndToEnd(t *testing.T) {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		outbox, listErr := st.CommTG().ListOutbox(42)
-		if listErr == nil && len(outbox) == 1 && outbox[0].Delivery == "sent" {
+		// The admission acknowledgement is its own durable row; the final
+		// reply is a second one.
+		if listErr == nil && len(outbox) == 2 &&
+			outbox[0].Delivery == "sent" && outbox[1].Delivery == "sent" {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -94,8 +116,23 @@ func TestTelegramDaemonEmulatorEndToEnd(t *testing.T) {
 		t.Fatalf("inbox = %+v, %v; want one processed row", inbox, err)
 	}
 	outbox, err := st.CommTG().ListOutbox(42)
-	if err != nil || len(outbox) != 1 || outbox[0].Delivery != "sent" {
-		t.Fatalf("outbox = %+v, %v; want one sent row", outbox, err)
+	if err != nil || len(outbox) != 2 {
+		t.Fatalf("outbox = %+v, %v; want ack + reply rows", outbox, err)
+	}
+	var sawAck, sawCanary bool
+	for _, item := range outbox {
+		if item.Delivery != "sent" {
+			t.Errorf("outbox item %+v was not sent", item)
+		}
+		if strings.Contains(item.Text, "working on your message") {
+			sawAck = true
+		}
+		if strings.Contains(item.Text, canary) {
+			sawCanary = true
+		}
+	}
+	if !sawAck || !sawCanary {
+		t.Errorf("outbox = %+v, want the acknowledgement and the canary reply", outbox)
 	}
 
 	stop()
