@@ -43,7 +43,7 @@ serves all registered agents**; per-agent isolation hardening is deferred
   Documented in `docs/`, applied at `acolyte new` as concrete OpenCode + cron artifacts.
 - **Envelope** — the universal message type between Communication and Orchestrator (§7).
 - **Turn** — one inbound envelope in → zero-or-more outbound envelopes out.
-- **Persona** — the `.acolyte/{CONFIG,SOUL,TOOLS,USER,HEARTBEAT}.md` bundle (who the agent is).
+- **Persona** — the `.acolyte/{CONFIG,SOUL,TOOLS,USER,WORKSPACE,HEARTBEAT}.md` bundle (who the agent is).
 - **Skill** — a learned capability under `.agents/skills/` (an OpenCode skill).
 - **Cron service** — an Orchestrator service any module registers jobs with; all visible via
   `acolyte cron list` (§10).
@@ -67,8 +67,10 @@ The folder _is_ the contract. It is an **OpenCode project** (left) + an **Acolyt
 │   ├── SOUL.md                       #   core behaviour / unbreakable traits
 │   ├── TOOLS.md                      #   tool behaviour + workflows (skills add more)
 │   ├── USER.md                       #   user profile memory
+│   ├── WORKSPACE.md                  #   where files go (projects/, temp, root rules)
 │   └── HEARTBEAT.md                  #   "what to look for and do every N minutes"
 │
+├── projects/                         # ACOLYTE work products: one folder per unit of work
 ├── .agents/skills/                   # OPENCODE-native skill source (learned skills)
 │   └── <skill-id>/SKILL.md           #   one dir per skill (+ scripts/references)
 │
@@ -97,7 +99,7 @@ and the **`acolyte` CLI** (plus `CONFIG.md` for orientation).
 | ---------------------------------------------------------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------- |
 | Engine + capability wiring (instructions, skills, tools, model, agent) | `opencode.jsonc`                                               | reads `opencode.jsonc`                                                           |
 | Scheduled capabilities (heartbeat, dream/learn runs, tasks)            | cron jobs                                                      | `acolyte cron list`                                                              |
-| Identity (name, description), comms settings (channels, allowed users) | registry / agent DB                                            | `acolyte status` (identity/activity), `acolyte config <agent> get` (full config) |
+| Identity (name, description), comms settings (channels, allowed users, board) | registry / agent DB                                    | `acolyte status` (identity/activity), `acolyte config <agent> get` (full config) |
 | Persona / self-description                                             | `.acolyte/*.md`                                                | loaded into context (memory-load)                                                |
 | Secrets (bot token, API keys)                                          | `$ACOLYTE_HOME/.env` (global) + `<workspace>/.env` (per-agent) + `--env` overrides | never in-repo; `acolyte config <agent> env [KEY]` reports the winning layer              |
 
@@ -121,8 +123,8 @@ them as concrete artifacts (opencode.jsonc entries, skills, cron jobs, persona).
 can afterwards be changed in place with **`acolyte config <agent> get|set|edit`** (§10.5): each
 `set` is validated before anything is written, supports `--dry-run` diffs, and mutates the same
 artifacts `acolyte new` wrote (targeted `opencode.jsonc` edits, registry, store settings, and the
-dream/heartbeat jobs). Keys outside that surface (new memory modes, new channels) still require
-re-running a capability step — see [#113](https://github.com/Martins6/acolyte/issues/113).
+dream/heartbeat jobs). Keys outside that surface (new memory modes, new channel adapters) still
+require re-running a capability step — see [#113](https://github.com/Martins6/acolyte/issues/113).
 
 **Identity note / tradeoff:** because there's no per-folder config, `name`/`description` live in the
 **registry**, not the folder. Moving a folder to a new machine = re-register (`acolyte new` on the
@@ -149,7 +151,9 @@ No engine interface/adapter. Acolyte builds directly on OpenCode V2 primitives
 
 **How a turn runs:** the Orchestrator drives one turn through the **OpenCode V2 API**, supplying an
 inbound prompt and reading output + tool activity. Acolyte does not reimplement the reasoning/tool
-loop.
+loop. **Every acolyte turn is headless:** it never presents an interactive prompt to a human. Pending
+forms and permission requests are settled automatically, and a turn that cannot settle one fails
+instead of waiting forever.
 
 ### 5.1 Integration transport — the V2 API, not the CLI **[DECISION]**
 
@@ -178,13 +182,27 @@ debugging.
   `acolyte run --json` prints it as `tool_activity` when non-empty. This is not streaming.
   Telegram partial-text streaming remains deferred (it needs message editing, rate limiting, and a
   consumer design); the typing indicator and per-message acknowledgment reaction are implemented.
+- **Every turn is headless.** Before a prompt or synthetic input is admitted, the thin client
+  pre-sweeps the session and its descendants for pending forms/permissions
+  (`GET /api/session/{id}/form`, `GET /api/session/{id}/permission`,
+  `GET /api/session?parentID={id}`). Question forms are cancelled with the non-interactive question
+  message, other forms get a generic headless message, and permission requests are rejected with the
+  non-interactive permission message. A 1s poller repeats the sweep while the turn runs, and a final
+  sweep runs after collection. This is independent of the best-effort `OnEvent` stream: a missed
+  event, a stale interaction from a crashed turn, or a dropped stream cannot leave the turn waiting.
+  Persistent settlement failure aborts the turn with `ErrInteractionUnsettled`. Background subagents
+  that outlive root idle are settled by the next turn's pre-sweep. `acolyte attach` is debug-only and
+  must not run concurrently with an acolyte turn.
 - **Long-running daemon ↔ long-running service** (matches autostart). No spawn-per-turn overhead or
   5-minute timeout.
 
-**Key endpoints (pinned OpenCode 2.2.7):** `POST /api/session`, `GET /api/session`,
-`GET|PATCH /api/session/{id}`, `POST /api/session/{id}/prompt` (real user turns),
-`POST /api/session/{id}/synthetic` (external events), `GET /api/session/{id}/inbox`,
-`GET /api/session/{id}/message`, `GET /api/session/{id}/context`, `POST /api/session/{id}/agent`,
+**Key endpoints (pinned OpenCode 2.2.7):** `POST /api/session`, `GET /api/session` (including
+`parentID` for descendant discovery), `GET|PATCH /api/session/{id}`,
+`POST /api/session/{id}/prompt` (real user turns), `POST /api/session/{id}/synthetic` (external
+events), `GET /api/session/{id}/inbox`, `GET /api/session/{id}/message`,
+`GET /api/session/{id}/context`, `GET /api/session/{id}/form`,
+`DELETE /api/session/{id}/form/{formID}`, `GET /api/session/{id}/permission`,
+`POST /api/session/{id}/permission/{requestID}/reply`, `POST /api/session/{id}/agent`,
 `POST /api/session/{id}/model`, `POST /api/experimental/session/{id}/wait`,
 `GET /api/experimental/session/{id}/export`, `POST /api/experimental/session/import`,
 `GET /api/experimental/session/stats`, `GET /api/agent`, and `GET /api/event` (SSE).
@@ -200,6 +218,12 @@ debugging.
   transport hygiene.)
 - The thin client uses the V2 `/api/...` paths with `synthetic` for external events and `prompt`
   for real user turns; the old CLI `runner.go` turn path is retired.
+- `question` is **not** denied at the ruleset level. `Permission.Rule` has no message field, so a
+  deny rule would produce only `Permission denied: question` and could not tell the model the run is
+  headless. The contract instead lets the form appear and cancels it with the non-interactive
+  explanation — the same behavior as `opencode run`. A turn whose settlement path is unavailable
+  fails with `ErrInteractionUnsettled` rather than blocking. The background-subagent boundary is
+  documented in [`docs/opencode/v2-contract.md`](docs/opencode/v2-contract.md#headless-turn-invariant).
 
 ### 5.2 Spike validation — `synthetic`/`inbox` reach the model ✅ (2026-11-05)
 
@@ -272,7 +296,7 @@ it produces**, documented in `docs/memory/…`.
   session; every run records a `mem_dreams` audit row (sessions scanned, skills created, dry-run,
   changed paths). `acolyte cron --dry-run` makes the same prompt proposal-only. Both model phases run
   under a **session-scoped OpenCode permission ruleset** (`PATCH /api/session/{id}`): the analysis
-  phase is read-only, and the writer phase can edit only `.acolyte/*.md` (never `HEARTBEAT.md`) or
+  phase is read-only, and the writer phase can edit only `.acolyte/*.md` (never `HEARTBEAT.md` or `WORKSPACE.md`) or
   `.agents/skills/<id>/SKILL.md`. Edit and shell are denied everywhere else (including
   `external_directory`), so a prompt-injected phase cannot write outside the memory roots or replace
   a root with a symlink; the post-turn snapshot remains as a second, policy-level check.
@@ -328,7 +352,7 @@ The **Envelope** is the single message type between Communication and Orchestrat
 {
   "id": "uuid",
   "direction": "in" | "out",
-  "channel": "telegram" | "cron" | "heartbeat" | "agent-mail" | "agent-im" | "agent-post",
+  "channel": "telegram" | "cron" | "heartbeat" | "agent-board" | "agent-mail" | "agent-im" | "agent-post",
   "thread": "telegram:123456789",       // conversation key → maps to an OpenCode session
   "from": { "kind": "user"|"agent"|"system", "id": "...", "name": "..." },
   "to":   { "kind": "user"|"agent"|"system", "id": "...", "name": "..." },
@@ -346,6 +370,11 @@ Media is resolved to file paths before reaching the engine. Inbound files live u
 `media/inbound/<type>/`; outbound images are copied under `media/outbound/images/` and delivered as
 Telegram photos. v0 supports one image per outbound message. `channel` and `from/to.kind` reserve the
 agent-to-agent case ([#113](https://github.com/Martins6/acolyte/issues/113)).
+
+**`agent-board`** is the internal board's envelope channel. A board message keeps its
+`envelope_id`; automation admits a synthetic event with metadata
+`{"channel":"agent-board","post_id":"…","entry_id":"…","seq":N,"author":"…","automation":true}`.
+The board is not a `Communication` adapter and does not use `notify-user` automatically.
 
 ---
 
@@ -444,7 +473,7 @@ CREATE TABLE comm_tg_inbox (
   opencode_message_id TEXT DEFAULT '', received_at DATETIME,
   pending_envelope TEXT DEFAULT '', processed_at DATETIME, attempts INTEGER DEFAULT 0,
   last_error TEXT DEFAULT '', claimed_until DATETIME, claim_token TEXT DEFAULT '',
-  pending_reply TEXT DEFAULT ''
+  pending_reply TEXT DEFAULT '', admitted_at DATETIME, resume_attempts INTEGER DEFAULT 0
 );
 CREATE TABLE comm_tg_outbox (
   id TEXT PRIMARY KEY, envelope_id TEXT NOT NULL, chat_id INTEGER NOT NULL,
@@ -463,6 +492,24 @@ CREATE TABLE comm_tg_media (
 CREATE TABLE mem_dreams ( id TEXT PRIMARY KEY, ran_at DATETIME, sessions_scanned INTEGER,
   skills_created INTEGER, dry_run INTEGER DEFAULT 0, note TEXT );
 ```
+
+**Global internal board (prefix: `brd_`)** — `$ACOLYTE_HOME/board.sqlite.db`, shared by every
+registered agent. It is not a per-agent database; the authoritative migrations live in
+`internal/board/schema.go`.
+
+| Table | Holds |
+| ----- | ----- |
+| `brd_posts` | post id, title, author, timestamps |
+| `brd_entries` | opening post (`kind=post`, `seq=0`) and ordered messages (`kind=message`) |
+| `brd_files` | attachment name, path, mode (reference/copy), size, sha256 |
+| `brd_participants` | post participants and their inviter |
+| `brd_tags` | post tags |
+| `brd_reads` | per-actor `last_read_seq` for `board read` / `--unread` |
+| `brd_subscriptions` | per-agent `post_id` (`''` = all) and `aware` |
+| `brd_mutes` | per-agent per-post opt-outs |
+| `brd_automations` | dedicated session, turn counter, cooldown, pause state |
+| `brd_inbox` | queued pings: entry, mode, aware, read/processed, attempts, error |
+| `brd_alerts` | automation pause/failure notices |
 
 **Table prefixes = module boundaries.** A module's schema doc lives in `docs/<module>/`. New module =
 new prefix + its own tables. Each module records its schema version in
@@ -553,6 +600,7 @@ repeatable `--env KEY=VALUE`, which is the highest-precedence secrets layer for 
 | `acolyte cron rm <title>`                                                                                                                                                                                                                                                                      | Remove a job; target-aware when titles collide across agents.                                                                                                                                                                                                                                                                                                                                                                                             |
 | `acolyte cron tick`                                                                                                                                                                                                                                                                            | Drain currently due jobs (testing/debugging).                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `acolyte inbox "<text>"`                                                                                                                                                                                                                                                                       | Deliver an external event to the agent on a session (§10.4).                                                                                                                                                                                                                                                                                                                                                                                              |
+| `acolyte board post\|message\|show\|read\|list\|invite\|leave\|tag\|inbox\|subscribe\|automate\|status`                                                                                                                                                                                       | Internal board (§10.6): post + ordered messages, participants-only, board inbox, opt-in automation, `--json`.                                                                                                                                                                                                                                                                                                                                              |
 | `acolyte run "<text>"`                                                                                                                                                                                                                                                                         | Run one real user turn headlessly, print the reply, and map the session to `cli:<agent>`; `--continue` reuses it. Default is a new session, not the latest.                                                                                                                                                                                                                                                                                               |
 | `acolyte memory export --out <zip> [--agent-name\|--workspace-folder] [--session-id <id>] [--no-opencode] [--sanitize] [--force]`                                                                                                                                                              | Write the portable memory trace bundle (§6.4): per-session Markdown timelines + persona/skills + orchestrator/communication state; `--session-id` scopes the bundle to that session's transcript, communication rows, and session mapping only (no unrelated conversations or global orchestrator/memory data); `--sanitize` redacts common secret patterns (best-effort).                                                                                |
 | `acolyte memory import <zip> [--agent-name\|--workspace-folder] [--mode trace\|sessions\|all] [--dry-run] [--force] [--json]`                                                                                                                                                                  | Import a trace bundle (§6.4): extract into `downloads/memory-traces/<id>` + update `.acolyte/MEMORY-TRACES.md`, and/or replay native sessions into `memory:<trace>:<source-session>` threads.                                                                                                                                                                                                                                                             |
@@ -563,6 +611,58 @@ repeatable `--env KEY=VALUE`, which is the highest-precedence secrets layer for 
 > Runtime capability mutation is supported for the keys listed above via `acolyte config` (§4);
 > `acolyte new` still preserves existing settings/jobs on adoption. New modes/channels remain
 > deferred — see [#113](https://github.com/Martins6/acolyte/issues/113).
+
+### 10.6 Internal board
+
+The board is the internal, participants-only conversation surface. A **post** is one conversation:
+an opening post plus an ordered list of messages. There are no sub-threads and no message-level
+threads. The user is implicit in every post; agents join with `--with` or `acolyte board invite`. No
+authentication: `--as` is attribution only.
+
+- **Storage:** `$ACOLYTE_HOME/board.sqlite.db` (prefix `brd_`) plus `board/files/<sha256>/` for
+  `--copy` attachments. Global across agents; see §9.
+- **CLI:** `acolyte board post|message|show|read|list|invite|leave|tag|inbox|subscribe|automate|status`,
+  with `--json` and actor resolution (`--as`, `--agent-name`/`--workspace-folder`, walk up from the
+  current workspace).
+- **Attachments:** references by default; `--copy` stores a durable copy (100 MiB/file, 20/entry).
+- **Board inbox:** new entries enqueue `brd_inbox` rows for subscribed participants. The main
+  session is never woken by a board ping.
+  - `board subscribe <post> [--aware|--silent]` / `--all` / `--off`; mutes override `--all`.
+  - `board inbox` lists; `show`/`read` inspect/mark; `promote` delivers to the main session
+    (agent + user) under deny-by-default permissions with board reads bound to the promoted
+    post and board replies denied, so private session history cannot be copied into a post; the
+    answer goes to the user channel, and a later trusted turn can reply to the board. On error
+    the session is interrupted and must go idle with the admitted input no longer queued before
+    permissions are restored; a failed interrupt, idle wait, queued-input check, or ambiguous
+    admission without an input id leaves both the restrictions and the binding in place. It validates
+    `--session-id` against the agent and rejects automation/routine
+    sessions, maps a created session as `promote:<agent>`, and marks only the promoted
+    snapshot; a promotion whose claim was reclaimed cannot record its session or admit, and the
+    turn is bounded below the claim lease; a deleted session is reclaimed rather than blocking
+    retries; `--retry` retries automated admissions and reconciles entries that never got an
+    inbox row.
+  - `board leave` clears the agent's queued pings, per-post subscription/mute, automation,
+    alerts, and read state; the global `--all` subscription is kept.
+- **Automation:** `board automate <post>` creates/reuses a dedicated session per agent+post
+  (`board:<post>:<agent>` in `orch_sessions`). The session is deny-by-default and allows only the
+  `board_read`/`board_reply` tools, which call the CLI through `execFile` (no shell) and confine
+  the session to its own post; reads are paged (10 messages plus the opening post per call,
+  `before` for older pages). Entries are
+  admitted with `delivery:"queue"` and `channel:"agent-board"`; the final turn text is not
+  delivered. Pings are claimed atomically; the session ID is persisted before admission; stale
+  claims reconcile via the entry marker, and truncated history or a non-empty session inbox
+  retains the claim rather than re-admitting. Cap 20 turns, 30s cooldown, skip self-authored entries, pause + `brd_alerts` on
+  cap/error.
+- **Config:** `communication.board: {"mode":"skill"|"disable","args":{"heartbeat":bool}}`; default
+  `disable`. `skill` installs `.agents/skills/board/SKILL.md` plus `AGENTS.md`/`.acolyte/CONFIG.md`
+  markers; `args.heartbeat` adds the `.acolyte/HEARTBEAT.md` block. Marker blocks preserve
+  surrounding content, and a locally edited managed skill is never overwritten or deleted (the
+  operation fails instead). On adoption the stored mode wins over the requested one, so artifacts
+  and the setting stay consistent. `disable` is unaware only: invites and pings still work.
+- **Heartbeat:** the block assumes [#139](https://github.com/Martins6/acolyte/issues/139) (a plain
+  routine cron job that runs `HEARTBEAT.md` with normal permissions). Under the current read-only
+  heartbeat it is inert; the board inbox remains available via the CLI. The board feature makes no
+  changes to `internal/routine/heartbeat.go`, the cron service, or `routine.Env`.
 
 ---
 
@@ -694,6 +794,109 @@ an inbound message, or a background notification is admitted to the mapped sessi
 (interrupt now). Real user messages use `session.prompt`. **Cron** jobs either run a shell command or
 admit a synthetic event; output is routed via Communication.
 
+### 14.1 Turn recovery (durable resumability)
+
+A turn is a **resumable job**, not a request/response call. Admission is durable: `prompt`/`synthetic`
+returns a marker that lives in OpenCode's session inbox before collection starts, and the reply text is
+read back from persisted messages rather than from the stream.
+
+**The marker is persisted at admission.** The turn runner calls `TurnConfig.OnAdmitted` immediately
+after the input is admitted and before the turn is collected, and the router stores
+`opencode_session_id` + `opencode_message_id` + `admitted_at` on `comm_tg_inbox`. Recovery therefore
+never needs to re-prompt: the pair is enough to re-collect.
+
+**Admission is acknowledged durably.** The same hook enqueues an acknowledgement outbox row on its
+own identity (`ack_<inbound>`), so the user always gets feedback even if the daemon restarts before
+collection finishes. It is an outbox row rather than the typing indicator or the 👀 reaction, both of
+which are best-effort and can disappear with the process. The acknowledgement only says that work
+started; the reply, an error, or an operator notice reports what actually happened. The outbox is
+unique on the envelope ID, so repeated admissions collapse to one row. Reconciliation enqueues the
+ack too when a marker exists without one, closing the crash window between persisting the marker and
+writing the acknowledgement.
+
+**Recovery outcomes.** On replay, an inbound carrying a marker is reconciled, never re-admitted:
+
+| Outcome | Meaning | Action |
+|---|---|---|
+| `recovered` | The turn finished; its reply was collected | Reply queued, row settled |
+| `still-pending` | Session busy, or inside the grace window | Left alone; looked at again next pass |
+| `stranded` | Idle, marker never executed | Escalated after the grace window |
+| `unrecoverable` | Marker cannot produce a reply | Settled with an explicit notice |
+
+**Terminal outcomes are settled, not retried.** A finished turn with no text, a truncated output that
+exceeds the collection window, or a consumed marker that produced nothing is definitive: it is
+settled with an `ACOLYTE SYSTEM MESSAGE:` notice and marked processed. Only transient probe errors
+(service unavailable, timeout, rate limit, 5xx) stay pending for the next pass; permanent probe
+failures (missing session, rejected request) settle the same way.
+
+**Escalation is bounded and honest.** After a `resumeGraceWindow` (5 min), a stranded turn is
+abandoned: the session is interrupted, the thread→session mapping is forgotten, and the marker is
+cleared so the next pass admits the message into a fresh session. Because the abandoned input provably
+never executed, nothing is duplicated; the cost is that thread's conversation context. A session that
+is still in flight past the grace window is interrupted and the message is settled as incomplete
+instead: execution cannot be disproved, so it is never re-admitted. Recovery first establishes that
+this marker is the session's head turn (no later delivered input, or the next input is still queued);
+a later turn is never interrupted. The ownership check and interrupt take the same per-session turn
+lock as every admission (router, cron, OutboxSink), so a newer turn cannot start in between; escalation
+re-reads the row and revalidates that the marker is still queued after taking the lock. A marker outside
+the bounded timeline has unknown ownership and is left pending while the session is busy, never
+guessed. If an interrupt is rejected and cannot be confirmed, the notice says so instead of claiming
+the turn stopped, and does not tell the user to resend while the original turn may still run.
+After `maxResumeAttempts` (2), the message is settled and the user is told it did not complete.
+
+**Collection errors do not consume the reply.** Before calling OpenCode, the router records
+`admitted_at` as durable admission intent. The callback then persists the marker; a turn error after
+admission keeps that marker and leaves the reply identity (`out_<inbound>`) free. If the marker cannot
+be saved even after a retry, the intent timestamp remains as the indeterminate signal: replay settles
+it with an honest notice instead of re-admitting and running the request twice. A prompt failure is
+only treated as pre-admission when the service definitively rejected it; transport, timeout, and 5xx
+outcomes keep the intent because the request may already have executed. Only a turn that never
+reached OpenCode clears the intent and gets an immediate error reply. Replay reconciles the turn and
+queues the real reply when it exists; only definitive failures settle with a notice.
+
+**Replies are idempotent per inbound.** The reply envelope ID is derived from the inbound envelope ID
+(`out_<inbound>`), and `comm_tg_outbox` is unique on `envelope_id`, so a repeated or racing reply
+collapses to one row instead of double-sending.
+
+**Live turns are bounded.** A live user turn carries a `liveTurnTimeout` (10 min). If it expires, the
+durable marker is handed back to reconciliation instead of letting the inbound claim heartbeat renew
+forever; recovery then applies the normal busy/grace policy.
+
+**Operator notices are labelled.** Text Acolyte generates about its own operation is sent as
+`ACOLYTE SYSTEM MESSAGE: <text>` on its own outbound identity (`sys_<inbound>`), never mixed into agent
+text, and never claims a request completed when it did not.
+
+**Recovery is wired before polling.** The daemon installs the adapter's reconciler before starting the
+adapter, so an initial replay can never mark a marker-bearing row processed while recovery is missing.
+
+**Cron runs recover output, not execution.** A job records the marker of the turn it admitted
+(`orch_cron_jobs.pending_*`). A live turn consumes that marker in `TurnConfig.OnCollected` before
+releasing the session lock. On restart, recovery takes the same lock, revalidates the marker, checks
+that the session is not still in flight, collects the turn's text, and consumes the marker before
+releasing the lock. Non-collectable states (`indeterminate`, `routine-run`) carry a unique generation,
+and recovery clears only the generation it revalidated, so a stale pass cannot delete a newer run.
+
+A collected prompt result becomes a durable `orch_cron_routes` intent with a deterministic ID before
+its marker is consumed. The intent records the job's route policy (`notify-user`, `inbox`, or `log`) and
+the route loop claims it atomically, renews the claim during delivery, then delivers it: `notify-user`
+resolves the chat lazily and enqueues the deterministic outbox row, `inbox` persists the admitted
+synthetic marker and collects it instead of re-admitting, then enqueues the agent reaction under its own
+deterministic ID, and `log` appends the output. If an inbox admission marker cannot be persisted, the
+route is parked rather than retried into a duplicate. Recovery creates the same intent, so a crash
+between collection and delivery neither loses nor duplicates the response. A completed execution never clears pending state unconditionally:
+prompt turns consume their exact marker under the lock, routine runs compare-and-clear their generation,
+and a post-collection cleanup error still routes the collected output instead of turning it into a
+failure.
+The marker is cleared only after a successful collection; a run that errored after admission leaves it
+for the next pass and logs the transient error without routing a terminal failure, so recovery cannot
+later contradict it. An admission whose marker cannot be saved is retried first, then recorded as an
+indeterminate pending run and settled as untracked. Permanent probe failures (missing session, truncated
+output), a delivered turn with no text, and a consumed marker with nothing pending settle the run as
+incomplete instead of retrying forever; a marker still queued in the inbox stays recoverable for the
+next pass. Routine bodies are **not** replayed: a collected turn leaves a run-level `routine-run`
+pending state until the body finishes, and recovery settles an unfinished routine as incomplete rather
+than re-running it.
+
 ---
 
 ## 15. Decisions & Open Questions
@@ -770,8 +973,9 @@ notify-user`** = user-only, never agent, never session (v0 `notify`) (§10.4).
     OpenCode/communication history. Full communication config is exposed by
     `acolyte config <agent> get`; the `agent_status` cache and any OpenCode stats integration
     remain deferred.
-32. **Telegram inbound UX is best-effort and adapter-local.** An accepted message gets a 👀 reaction,
-    and `typing` is sent immediately and refreshed every 4s until the reply is enqueued.
+32. **Telegram inbound UX mixes durable and best-effort feedback.** Admission enqueues a durable
+    acknowledgement (`ack_<inbound>`, outbox-backed, retried like any reply) so a running or
+    interrupted turn is never silent; the 👀 reaction and `typing` are adapter-local and best-effort.
     `setMyCommands` registers `/new`, which clears the `telegram:<chat_id>` → session mapping under
     the thread lock and replies without a model turn (an `@mention` must name this bot);
     multi-message replies are joined with `\n\n`.

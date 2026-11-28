@@ -73,15 +73,15 @@ export default tool({
       ? imagePath
       : path.resolve(workspace, imagePath)
     const binary = process.env.ACOLYTE_BIN || "acolyte"
-    const args = ["notify-user"]
-    if (caption && caption.trim() !== "") {
-      args.push(caption)
-    }
-    args.push("--workspace-folder", workspace)
+    const args = ["notify-user", "--workspace-folder", workspace]
     if (context.sessionID) {
       args.push("--session-id", context.sessionID)
     }
     args.push("--media", absolutePath)
+    if (caption && caption.trim() !== "") {
+      // Stop flag parsing before the model-controlled caption.
+      args.push("--", caption)
+    }
     try {
       const { stdout } = await execFileAsync(binary, args)
       return {
@@ -99,6 +99,100 @@ export default tool({
 })
 `
 
+const agentBoardReadTool = `import { tool } from "@opencode-ai/plugin"
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
+
+const execFileAsync = promisify(execFile)
+
+// A page holds the opening post plus 10 messages; entries are capped at
+// 200k runes, so 32 MiB leaves room for JSON escaping.
+const maxBuffer = 32 * 1024 * 1024
+const pageSize = "10"
+
+export default tool({
+  description:
+    "Read the latest messages of one internal board post as JSON. Page backwards with before.",
+  args: {
+    post: tool.schema.string().describe("Board post id"),
+    before: tool.schema
+      .number()
+      .optional()
+      .describe("Only messages older than this seq; omit for the latest page"),
+  },
+  async execute({ post, before }, context) {
+    const workspace = context.directory || process.env.ACOLYTE_WORKSPACE_PATH || process.cwd()
+    const binary = process.env.ACOLYTE_BIN || "acolyte"
+    const args = ["board", "show", "--limit", pageSize, "--workspace-folder", workspace]
+    if (before) {
+      args.push("--before", String(before))
+    }
+    if (context.sessionID) {
+      args.push("--session-id", context.sessionID)
+    }
+    // Stop flag parsing before the model-controlled post id.
+    args.push("--json", "--", post)
+    try {
+      const { stdout } = await execFileAsync(binary, args, { maxBuffer })
+      return { content: (stdout || "{}").trim(), metadata: { post, workspace } }
+    } catch (error) {
+      const detail =
+        error && typeof error === "object" && "stderr" in error
+          ? String(error.stderr || "").trim()
+          : ""
+      throw new Error(detail || "acolyte board_read failed")
+    }
+  },
+})
+`
+
+const agentBoardReplyTool = `import { tool } from "@opencode-ai/plugin"
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
+
+const execFileAsync = promisify(execFile)
+
+// A reply echoes the stored entry and any quoted text; keep the same bound as
+// board_read.
+const maxBuffer = 32 * 1024 * 1024
+
+export default tool({
+  description: "Reply to one internal board post.",
+  args: {
+    post: tool.schema.string().describe("Board post id"),
+    text: tool.schema.string().describe("Message text"),
+    reply_to: tool.schema
+      .string()
+      .optional()
+      .describe("Optional entry id, prefix, or #seq to quote"),
+  },
+  async execute({ post, text, reply_to }, context) {
+    const workspace = context.directory || process.env.ACOLYTE_WORKSPACE_PATH || process.cwd()
+    const binary = process.env.ACOLYTE_BIN || "acolyte"
+    const args = ["board", "message", "--workspace-folder", workspace]
+    if (context.sessionID) {
+      args.push("--session-id", context.sessionID)
+    }
+    if (reply_to) {
+      args.push("--reply-to", reply_to)
+    }
+    // Stop flag parsing before the model-controlled post and text; otherwise
+    // text like "--file=/etc/passwd" would be parsed as an option.
+    args.push("--json", "--", post, text)
+    try {
+      const { stdout } = await execFileAsync(binary, args, { maxBuffer })
+      return { content: (stdout || "{}").trim(), metadata: { post, workspace } }
+    } catch (error) {
+      const detail =
+        error && typeof error === "object" && "stderr" in error
+          ? String(error.stderr || "").trim()
+          : ""
+      throw new Error(detail || "acolyte board_reply failed")
+    }
+  },
+})
+`
+
 const agentUserContent = `# User Information
 
 [Critical information about the user will be filled here]
@@ -109,6 +203,45 @@ const agentHeartbeatContent = `# Heartbeat
 When the heartbeat routine runs, inspect the latest session and these notes.
 Surface something only when it is genuinely interesting; otherwise stay silent.
 Do not repeat what the user has already seen.
+`
+
+const agentWorkspaceContent = `# Workspace
+
+Every file you create or keep — scripts, notes, reports, generated assets, downloads, build
+output — lives under ` + "`projects/`" + ` in your workspace. Never write loose files at the workspace
+root.
+
+## Project work
+
+` + "`projects/{HH}-{MM}-{DD}-{MM}-{YYYY}-{brief-title}/`" + `
+
+- ` + "`HH` `MM`" + ` = local 24-hour time the project was started, zero-padded; then
+  ` + "`DD` `MM` `YYYY`" + ` = local date. Example:
+  ` + "`projects/14-32-24-11-2026-aws-budget-report/`" + `.
+- ` + "`brief-title`" + ` = lowercase kebab-case, English, 2–5 words.
+- One folder per unit of work: put everything for that work in it (scripts, inputs, outputs,
+  notes) and keep adding as the work continues. Do not create a new folder per file or per turn.
+- Before starting, list ` + "`projects/`" + ` and resume the existing folder when the request continues
+  earlier work; only create a new folder for genuinely new work.
+- Keep the folder self-contained: relative paths inside a script should resolve within the
+  project folder, so it can be moved or archived without breaking.
+
+## Truly temporary work
+
+` + "`projects/temp/`" + ` is for scratch scripts, one-off conversions, throwaway experiments, and
+agent tool dumps — anything you would be happy to delete tomorrow. When unsure, use a project
+folder instead.
+
+## Workspace root
+
+The root stays config-only: ` + "`AGENTS.md`" + `, ` + "`opencode.jsonc`" + `, ` + "`.acolyte/`" + `, ` + "`.opencode/`" + `,
+` + "`.agents/`" + `, ` + "`media/`" + `, ` + "`downloads/`" + `, ` + "`.logs/`" + `, ` + "`projects/`" + `, ` + "`.gitignore`" + `, ` + "`.env`" + `, and
+` + "`.acolyte.sqlite.db*`" + `. Do not create new files at the root or restructure config.
+
+Files the user sends arrive under ` + "`media/inbound/<type>/`" + ` and stay there; copy what a project
+needs into that project's folder.
+
+When you finish a task that wrote files, say which project folder you used.
 `
 
 const agentGitignore = `# Agent-local secrets and state
@@ -141,6 +274,7 @@ This workspace is an **OpenCode project** with an Acolyte overlay.
 - [SOUL](.acolyte/SOUL.md) — core behaviour.
 - [TOOLS](.acolyte/TOOLS.md) — tool behaviour and workflows.
 - [USER](.acolyte/USER.md) — what you know about the user.
+- [WORKSPACE](.acolyte/WORKSPACE.md) — where files go.
 - [HEARTBEAT](.acolyte/HEARTBEAT.md) — what to look for on a heartbeat.
 
 ## Capabilities

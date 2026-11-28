@@ -56,6 +56,17 @@ func (s *SessionInfo) UnmarshalJSON(data []byte) error {
 type SessionTime struct {
 	Created float64 `json:"created"`
 	Updated float64 `json:"updated"`
+	// Busy and Idle are epoch-millisecond stamps the service sets when a turn
+	// starts and when the session returns to idle.
+	Busy float64 `json:"busy,omitempty"`
+	Idle float64 `json:"idle,omitempty"`
+}
+
+// InFlight reports whether the session has an unfinished turn. The service
+// stamps Busy when a turn starts and Idle when it settles, so a Busy stamp newer
+// than the last Idle means work is still running (or wedged).
+func (t SessionTime) InFlight() bool {
+	return t.Busy > t.Idle
 }
 
 // SessionLocation is the project directory a session belongs to.
@@ -209,6 +220,32 @@ func (e *APIError) Error() string {
 	}
 }
 
+// Permanent reports whether the service rejected the request in a way that
+// retrying cannot fix. Every 4xx is permanent except 408 (request timeout) and
+// 429 (rate limited), which may succeed later; 5xx responses are not permanent.
+func (e *APIError) Permanent() bool {
+	if e == nil || e.Status < 400 || e.Status >= 500 {
+		return false
+	}
+	switch e.Status {
+	case http.StatusRequestTimeout, http.StatusTooManyRequests:
+		return false
+	default:
+		return true
+	}
+}
+
+// IsPermanentError reports whether err is a definitive API rejection. Errors
+// that are not *APIError (transport failures, timeouts, cancellations) are not
+// permanent and should be retried.
+func IsPermanentError(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	return apiErr.Permanent()
+}
+
 // Restart-window retry policy. The managed service answers with 503
 // service_stopping or service_starting while it drains and boots, and asks the
 // caller to retry with Retry-After. Those responses reject the request before
@@ -279,8 +316,9 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 		if !retry || !time.Now().Add(wait).Before(deadline) {
 			// The call cannot be replayed (or its retry hint is outside the
 			// window), but the endpoint may still have moved. Recover it so
-			// later calls work.
-			if c.needsRecover(err) {
+			// later calls work. A headless settlement failure must return
+			// promptly instead of paying a recovery delay.
+			if c.needsRecover(err) && !failFastInteraction(ctx) {
 				c.recoverEndpoint(ctx, time.Now().Add(c.retryTimeout))
 			}
 			return err
@@ -290,7 +328,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 			// The caller is gone, but a stopping service still needs to be
 			// rediscovered for later calls. Recover on a context that the
 			// cancellation cannot abort, bounded by a fresh retry window.
-			if c.needsRecover(err) {
+			if c.needsRecover(err) && !failFastInteraction(ctx) {
 				c.recoverEndpoint(context.WithoutCancel(ctx), time.Now().Add(c.retryTimeout))
 			}
 			return err
@@ -612,6 +650,13 @@ func (c *Client) Wait(ctx context.Context, sessionID string) error {
 	return c.do(ctx, http.MethodPost, path, nil, nil)
 }
 
+// Interrupt stops the session's in-flight turn and settles it. Recovery uses it
+// when a wedged turn owns the session and its marker will never produce a reply.
+func (c *Client) Interrupt(ctx context.Context, sessionID string) error {
+	path := "/api/session/" + url.PathEscape(sessionID) + "/interrupt"
+	return c.do(ctx, http.MethodPost, path, nil, nil)
+}
+
 // Context returns the session's active context messages (all messages after
 // the last compaction) — exactly what the model sees on the next turn.
 func (c *Client) Context(ctx context.Context, sessionID string) ([]Message, error) {
@@ -753,20 +798,206 @@ func (c *Client) messagesAfter(ctx context.Context, sessionID, markerID string) 
 	return after, found, truncated, nil
 }
 
+// NextInputID returns the oldest user/synthetic input newer than markerID, and
+// whether markerID itself was found in the session timeline. Recovery uses it
+// to tell whether an aged marker's turn is still the one owning a busy session.
+func (c *Client) NextInputID(ctx context.Context, sessionID, markerID string) (string, bool, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	markerID = strings.TrimSpace(markerID)
+	if sessionID == "" || markerID == "" {
+		return "", false, fmt.Errorf("opencode: session id and marker id are required")
+	}
+	next := ""
+	found := false
+	cursor := ""
+	for page := 0; page < messageMaxPages; page++ {
+		path := fmt.Sprintf("/api/session/%s/message?limit=%d", url.PathEscape(sessionID), messagePageSize)
+		if cursor == "" {
+			path += "&order=desc"
+		} else {
+			path += "&cursor=" + url.QueryEscape(cursor)
+		}
+		var resp struct {
+			Data   []Message `json:"data"`
+			Cursor struct {
+				Previous string `json:"previous"`
+				Next     string `json:"next"`
+			} `json:"cursor"`
+		}
+		if err := c.do(ctx, http.MethodGet, path, nil, &resp); err != nil {
+			return "", false, err
+		}
+		for _, m := range resp.Data {
+			if m.ID == markerID {
+				found = true
+				break
+			}
+			if m.Type == "user" || m.Type == "synthetic" {
+				// Walking newest-first: the last input seen before the marker
+				// is the oldest input newer than it.
+				next = m.ID
+			}
+		}
+		if found || resp.Cursor.Next == "" {
+			break
+		}
+		cursor = resp.Cursor.Next
+	}
+	if !found {
+		return "", false, nil
+	}
+	return next, true, nil
+}
+
 // InboxPending reports whether the given inbox item is still awaiting
 // delivery to the session.
 func (c *Client) InboxPending(ctx context.Context, sessionID, itemID string) (bool, error) {
-	path := "/api/session/" + url.PathEscape(sessionID) + "/inbox"
-	var resp struct {
-		Data []InboxItem `json:"data"`
-	}
-	if err := c.do(ctx, http.MethodGet, path, nil, &resp); err != nil {
+	items, err := c.listInbox(ctx, sessionID)
+	if err != nil {
 		return false, err
 	}
-	for _, item := range resp.Data {
+	for _, item := range items {
 		if item.ID == itemID {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// InboxHasPending reports whether the session has any queued input. Stale
+// reconciliation uses it because a queued synthetic input does not appear in
+// the session's message history; without this check it could be admitted twice.
+func (c *Client) InboxHasPending(ctx context.Context, sessionID string) (bool, error) {
+	items, err := c.listInbox(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	return len(items) > 0, nil
+}
+
+func (c *Client) listInbox(ctx context.Context, sessionID string) ([]InboxItem, error) {
+	path := "/api/session/" + url.PathEscape(sessionID) + "/inbox"
+	var resp struct {
+		Data []InboxItem `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Data, nil
+}
+
+// FormInfo is a pending form owned by a session (OpenCode Form.Info). The
+// metadata carries the form kind; question forms use kind "question".
+type FormInfo struct {
+	ID        string         `json:"id"`
+	SessionID string         `json:"sessionID"`
+	Title     string         `json:"title"`
+	Metadata  map[string]any `json:"metadata,omitempty"`
+}
+
+// PermissionRequest is one pending permission request owned by a session
+// (OpenCode Permission.Request).
+type PermissionRequest struct {
+	ID        string   `json:"id"`
+	SessionID string   `json:"sessionID"`
+	Action    string   `json:"action"`
+	Resources []string `json:"resources"`
+	Message   string   `json:"message,omitempty"`
+}
+
+// ListForms returns the pending forms for a session.
+func (c *Client) ListForms(ctx context.Context, sessionID string) ([]FormInfo, error) {
+	path := "/api/session/" + url.PathEscape(sessionID) + "/form"
+	var resp struct {
+		Data []FormInfo `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Data, nil
+}
+
+// CancelForm cancels a pending form, optionally telling the asker why it was
+// not answered.
+func (c *Client) CancelForm(ctx context.Context, sessionID, formID, message string) error {
+	path := "/api/session/" + url.PathEscape(sessionID) + "/form/" + url.PathEscape(formID)
+	if message != "" {
+		path += "?" + url.Values{"message": []string{message}}.Encode()
+	}
+	return c.do(ctx, http.MethodDelete, path, nil, nil)
+}
+
+// ListPermissions returns the pending permission requests for a session.
+func (c *Client) ListPermissions(ctx context.Context, sessionID string) ([]PermissionRequest, error) {
+	path := "/api/session/" + url.PathEscape(sessionID) + "/permission"
+	var resp struct {
+		Data []PermissionRequest `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Data, nil
+}
+
+// ReplyPermission answers one pending permission request. decision is one of
+// the PermissionDecision* constants.
+func (c *Client) ReplyPermission(ctx context.Context, sessionID, requestID, decision, message string) error {
+	path := "/api/session/" + url.PathEscape(sessionID) + "/permission/" +
+		url.PathEscape(requestID) + "/reply"
+	body := map[string]any{"decision": decision}
+	if message != "" {
+		body["message"] = message
+	}
+	return c.do(ctx, http.MethodPost, path, body, nil)
+}
+
+// Child session pagination bounds, vars so tests can shrink them.
+var (
+	childSessionPageSize = 100
+	childSessionMaxPages = 20
+)
+
+// ListChildSessions returns every session whose parent is parentID. The
+// session list is cursor-paginated; the walk is bounded so a malformed cursor
+// cannot loop forever.
+func (c *Client) ListChildSessions(ctx context.Context, parentID string) ([]SessionInfo, error) {
+	var children []SessionInfo
+	cursor := ""
+	for page := 0; page < childSessionMaxPages; page++ {
+		values := url.Values{}
+		values.Set("parentID", parentID)
+		values.Set("limit", strconv.Itoa(childSessionPageSize))
+		if cursor != "" {
+			values.Set("cursor", cursor)
+		}
+		var resp struct {
+			Data   []SessionInfo `json:"data"`
+			Cursor struct {
+				Previous string `json:"previous"`
+				Next     string `json:"next"`
+			} `json:"cursor"`
+		}
+		if err := c.do(ctx, http.MethodGet, "/api/session?"+values.Encode(), nil, &resp); err != nil {
+			return nil, err
+		}
+		children = append(children, resp.Data...)
+		if resp.Cursor.Next == "" {
+			return children, nil
+		}
+		cursor = resp.Cursor.Next
+		if page == childSessionMaxPages-1 {
+			return nil, fmt.Errorf("opencode: child session list exceeded %d pages", childSessionMaxPages)
+		}
+	}
+	return children, nil
+}
+
+// IsInteractionAlreadySettled reports whether err is the service's normal
+// "already answered/cancelled" response for a form or permission request.
+func IsInteractionAlreadySettled(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	return apiErr.Status == http.StatusNotFound || apiErr.Status == http.StatusConflict
 }

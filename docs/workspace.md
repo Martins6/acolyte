@@ -12,7 +12,9 @@
 │   ├── SOUL.md               #   core behaviour
 │   ├── TOOLS.md              #   tool behaviour + workflows
 │   ├── USER.md               #   user profile memory
+│   ├── WORKSPACE.md          #   where files go
 │   └── HEARTBEAT.md          #   what to look for on a heartbeat
+├── projects/                 # agent-created work (one folder per unit of work)
 ├── .agents/skills/           # learned OpenCode skills
 ├── .opencode/agents/         # optional OpenCode agent overrides
 ├── media/                    # inbound/ and outbound/ media
@@ -22,8 +24,21 @@
 
 ## Notes
 
+- `projects/` is the only home for files the agent creates: one `HH-MM-DD-MM-YYYY-<title>/` folder
+  per unit of work, scratch work in `projects/temp/`. The workspace root stays config-only;
+  `.acolyte/WORKSPACE.md` carries the rules.
 - The registry lives outside the workspace, in `$ACOLYTE_HOME/registry.sqlite.db` (`~/.acolyte` by
   default). `$ACOLYTE_HOME` also holds the global `.env` and, under launchd, `logs/`.
+- The internal board lives in `$ACOLYTE_HOME/board.sqlite.db`; `--copy` attachments
+  are stored under `$ACOLYTE_HOME/board/files/<sha256>/`. See
+  [`communication/board.md`](communication/board.md).
+- When `communication.board.mode` is `skill`, the workspace also gets
+  `.agents/skills/board/SKILL.md` and marker blocks in `AGENTS.md` and
+  `.acolyte/CONFIG.md`. `args.heartbeat: true` adds the block in
+  `.acolyte/HEARTBEAT.md`.
+- Every workspace also gets `.opencode/tools/board_read.ts` and
+  `.opencode/tools/board_reply.ts` (the safe automation tools). They call
+  `acolyte board` through `execFile`, never a shell.
 - `workspace/.env` and `$ACOLYTE_HOME/.env` are optional, gitignored, and never scaffolded by
   `acolyte new`; see [Secrets](README.md#secrets).
 - Inbound Telegram media is written under `media/inbound/<type>/`, outbound images under

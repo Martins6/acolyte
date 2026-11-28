@@ -46,6 +46,13 @@ type Env struct {
 	// InboxSession delivers an external event to a specific session.
 	InboxSession func(ctx context.Context, sessionID, text string, meta map[string]any) (string, string, error)
 	Log          func(level, message string, meta map[string]any)
+	// OnAdmitted persists the marker of a turn the routine just admitted, so a
+	// run interrupted by a restart can still have its output collected. It is
+	// optional and must not change routine behavior.
+	OnAdmitted func(opencode.Admitted) error
+	// OnCollected consumes that marker while the turn still holds the session
+	// lock, so recovery cannot collect the same output concurrently.
+	OnCollected func(*opencode.TurnResult) error
 }
 
 func (e Env) Clock() time.Time {
@@ -53,6 +60,27 @@ func (e Env) Clock() time.Time {
 		return time.Now().UTC()
 	}
 	return e.Now()
+}
+
+// interactionLogger persists headless settlement outcomes through the
+// routine's audit logger. It is nil when the environment has no logger, which
+// leaves the opencode package's daemon-log fallback in place.
+func interactionLogger(env Env) func(opencode.InteractionSettlement) {
+	if env.Log == nil {
+		return nil
+	}
+	return func(settlement opencode.InteractionSettlement) {
+		level := "info"
+		if settlement.Err != nil {
+			level = "warn"
+		}
+		env.Log(level, "headless "+settlement.Kind+" "+settlement.Action, map[string]any{
+			"session_id": settlement.SessionID,
+			"kind":       settlement.Kind,
+			"id":         settlement.ID,
+			"action":     settlement.Action,
+		})
+	}
 }
 
 // Routine is one named headless behavior.

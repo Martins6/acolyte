@@ -338,6 +338,53 @@ func TestCreateHeartbeatJobArgs(t *testing.T) {
 	}
 }
 
+func TestCreateAdoptKeepsStoredBoardMode(t *testing.T) {
+	_, ws := setup(t)
+	skillCfg := createTestConfig(t, `{"communication":{"board":{"mode":"skill"}}}`)
+	if _, err := Create(context.Background(), CreateOptions{Name: "valet", Workspace: ws, Config: skillCfg}); err != nil {
+		t.Fatalf("Create(skill) error: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(ws, workspace.BoardSkillPath)); err != nil {
+		t.Fatalf("skill missing after skill create: %v", err)
+	}
+
+	st, err := store.Open(ws)
+	if err != nil {
+		t.Fatalf("store.Open() error: %v", err)
+	}
+	if err := st.Orch().SetSetting("communication.board", `{"mode":"disable"}`); err != nil {
+		t.Fatalf("SetSetting() error: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	changes, err := workspace.PlanBoardArtifacts(ws, false, false)
+	if err != nil {
+		t.Fatalf("PlanBoardArtifacts(disable) error: %v", err)
+	}
+	if err := workspace.ApplyArtifactChanges(ws, changes); err != nil {
+		t.Fatalf("ApplyArtifactChanges(disable) error: %v", err)
+	}
+
+	// Adoption preserves the stored disable setting, so it must not install
+	// the skill from the requested config.
+	if _, err := Create(context.Background(), CreateOptions{Name: "valet", Workspace: ws, Config: skillCfg}); err != nil {
+		t.Fatalf("Create(adopt) error: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(ws, workspace.BoardSkillPath)); !os.IsNotExist(err) {
+		t.Errorf("skill installed despite the stored disable setting: %v", err)
+	}
+	st, err = store.Open(ws)
+	if err != nil {
+		t.Fatalf("store.Open() error: %v", err)
+	}
+	defer st.Close()
+	raw, ok, err := st.Orch().GetSetting("communication.board")
+	if err != nil || !ok || !strings.Contains(raw, "disable") {
+		t.Errorf("communication.board = %q, %v, %v; want stored disable", raw, ok, err)
+	}
+}
+
 func TestCreateAdopt(t *testing.T) {
 	_, ws := setup(t)
 	cfg := createTestConfig(t, `{"description": "first"}`)
@@ -825,5 +872,59 @@ func TestCreateRejectsLegacyWorkspace(t *testing.T) {
 	_, err := Create(context.Background(), CreateOptions{Name: "valet", Workspace: ws, Config: createTestConfig(t, `{}`)})
 	if err == nil || !strings.Contains(err.Error(), "legacy opencode.json") {
 		t.Fatalf("Create(legacy) error = %v", err)
+	}
+}
+
+func TestCreateBoardSkill(t *testing.T) {
+	_, ws := setup(t)
+	cfg := createTestConfig(t, `{"communication":{"board":{"mode":"skill","args":{"heartbeat":true}}}}`)
+	if _, err := Create(context.Background(), CreateOptions{
+		Name:      "valet",
+		Workspace: ws,
+		Config:    cfg,
+	}); err != nil {
+		t.Fatalf("Create() error: %v", err)
+	}
+
+	skill, err := os.ReadFile(filepath.Join(ws, workspace.BoardSkillPath))
+	if err != nil {
+		t.Fatalf("read board skill: %v", err)
+	}
+	if !strings.Contains(string(skill), "name: board") {
+		t.Errorf("skill = %q", skill)
+	}
+	agents, err := os.ReadFile(filepath.Join(ws, "AGENTS.md"))
+	if err != nil {
+		t.Fatalf("read AGENTS.md: %v", err)
+	}
+	if !strings.Contains(string(agents), "acolyte:board") {
+		t.Errorf("AGENTS.md = %q", agents)
+	}
+	config, err := os.ReadFile(filepath.Join(ws, ".acolyte", "CONFIG.md"))
+	if err != nil {
+		t.Fatalf("read CONFIG.md: %v", err)
+	}
+	if !strings.Contains(string(config), "acolyte:board") {
+		t.Errorf("CONFIG.md = %q", config)
+	}
+	heartbeat, err := os.ReadFile(filepath.Join(ws, ".acolyte", "HEARTBEAT.md"))
+	if err != nil {
+		t.Fatalf("read HEARTBEAT.md: %v", err)
+	}
+	if !strings.Contains(string(heartbeat), "acolyte:board") || !strings.Contains(string(heartbeat), "notify-user") {
+		t.Errorf("HEARTBEAT.md = %q", heartbeat)
+	}
+
+	st, err := store.Open(ws)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	loaded, err := LoadConfig(st, runtimeAgent(t, "valet"))
+	if err != nil {
+		t.Fatalf("LoadConfig() error: %v", err)
+	}
+	if loaded.Communication.Board.Mode != "skill" {
+		t.Errorf("board mode = %q, want skill", loaded.Communication.Board.Mode)
 	}
 }
