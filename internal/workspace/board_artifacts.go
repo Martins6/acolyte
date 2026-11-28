@@ -142,23 +142,25 @@ func planSkill(workspace string, enabled bool) (ArtifactChange, error) {
 		return ArtifactChange{}, err
 	}
 	if enabled {
-		if exists && !strings.Contains(before, boardSkillMarker) {
+		if !exists {
+			return ArtifactChange{Path: BoardSkillPath, After: BoardSkillContent, Action: "create"}, nil
+		}
+		if !strings.Contains(before, boardSkillMarker) {
 			return ArtifactChange{}, fmt.Errorf("workspace: %s exists and is not Acolyte-managed; refusing to overwrite", BoardSkillPath)
 		}
-		if exists && before == BoardSkillContent {
-			return ArtifactChange{}, nil
+		if before != BoardSkillContent {
+			return ArtifactChange{}, fmt.Errorf("workspace: %s has local changes; refusing to overwrite (restore it or remove it first)", BoardSkillPath)
 		}
-		action := "create"
-		if exists {
-			action = "update"
-		}
-		return ArtifactChange{Path: BoardSkillPath, Before: before, After: BoardSkillContent, Action: action}, nil
+		return ArtifactChange{}, nil
 	}
 	if !exists {
 		return ArtifactChange{}, nil
 	}
 	if !strings.Contains(before, boardSkillMarker) {
 		return ArtifactChange{}, fmt.Errorf("workspace: %s is not Acolyte-managed; refusing to delete", BoardSkillPath)
+	}
+	if before != BoardSkillContent {
+		return ArtifactChange{}, fmt.Errorf("workspace: %s has local changes; refusing to delete (remove it manually if intended)", BoardSkillPath)
 	}
 	return ArtifactChange{Path: BoardSkillPath, Before: before, Delete: true, Action: "delete"}, nil
 }

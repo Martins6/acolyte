@@ -290,7 +290,10 @@ visibility surfaces.
 | `communication.board.args.heartbeat` | bool | `false` | Also append the opt-in `HEARTBEAT.md` board block. |
 
 - `skill` installs `.agents/skills/board/SKILL.md` and marker blocks in
-  `AGENTS.md` and `.acolyte/CONFIG.md`.
+  `AGENTS.md` and `.acolyte/CONFIG.md`. Marker blocks preserve surrounding user
+  content. If the installed skill has local edits, `skill` and `disable` refuse
+  to overwrite or delete it instead of discarding them; restore or remove the
+  file first.
 - `args.heartbeat: true` additionally appends the `HEARTBEAT.md` block.
 - `disable` is **unaware only**: the agent can still be invited and pinged; the
   board inbox still works. The CLI is always available.

@@ -186,6 +186,40 @@ func TestPlanBoardArtifactsRefusesUserSkill(t *testing.T) {
 	}
 }
 
+func TestPlanBoardArtifactsRefusesModifiedManagedSkill(t *testing.T) {
+	ws := t.TempDir()
+	changes, err := PlanBoardArtifacts(ws, true, false)
+	if err != nil {
+		t.Fatalf("PlanBoardArtifacts() error: %v", err)
+	}
+	if err := ApplyArtifactChanges(ws, changes); err != nil {
+		t.Fatalf("ApplyArtifactChanges() error: %v", err)
+	}
+	path := filepath.Join(ws, BoardSkillPath)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read skill: %v", err)
+	}
+	modified := string(raw) + "\n## My notes\n"
+	if err := os.WriteFile(path, []byte(modified), 0644); err != nil {
+		t.Fatalf("modify skill: %v", err)
+	}
+
+	if _, err := PlanBoardArtifacts(ws, true, false); err == nil || !strings.Contains(err.Error(), "local changes") {
+		t.Fatalf("PlanBoardArtifacts(enable) error = %v, want local-changes error", err)
+	}
+	if _, err := PlanBoardArtifacts(ws, false, false); err == nil || !strings.Contains(err.Error(), "local changes") {
+		t.Fatalf("PlanBoardArtifacts(disable) error = %v, want local-changes error", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read modified skill: %v", err)
+	}
+	if string(got) != modified {
+		t.Errorf("modified skill changed: %q", got)
+	}
+}
+
 func TestEnsureBoardTools(t *testing.T) {
 	ws := t.TempDir()
 	if err := EnsureBoardTools(ws); err != nil {

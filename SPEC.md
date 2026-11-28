@@ -655,8 +655,10 @@ authentication: `--as` is attribution only.
   cap/error.
 - **Config:** `communication.board: {"mode":"skill"|"disable","args":{"heartbeat":bool}}`; default
   `disable`. `skill` installs `.agents/skills/board/SKILL.md` plus `AGENTS.md`/`.acolyte/CONFIG.md`
-  markers; `args.heartbeat` adds the `.acolyte/HEARTBEAT.md` block. `disable` is unaware only:
-  invites and pings still work.
+  markers; `args.heartbeat` adds the `.acolyte/HEARTBEAT.md` block. Marker blocks preserve
+  surrounding content, and a locally edited managed skill is never overwritten or deleted (the
+  operation fails instead). On adoption the stored mode wins over the requested one, so artifacts
+  and the setting stay consistent. `disable` is unaware only: invites and pings still work.
 - **Heartbeat:** the block assumes [#139](https://github.com/Martins6/acolyte/issues/139) (a plain
   routine cron job that runs `HEARTBEAT.md` with normal permissions). Under the current read-only
   heartbeat it is inert; the board inbox remains available via the CLI. The board feature makes no

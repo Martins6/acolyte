@@ -101,8 +101,29 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 		return nil, err
 	}
 
-	if opts.Config.Communication.Board.Mode == "skill" {
-		changes, err := workspace.PlanBoardArtifacts(ws, true, opts.Config.Communication.Board.Heartbeat())
+	// The effective board mode must be resolved before planning artifacts on
+	// adoption: applyCapabilities preserves an existing setting, so artifacts
+	// must follow the stored mode, not the requested one.
+	st, err := store.Open(ws)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+
+	effectiveBoard := opts.Config.Communication.Board
+	if adopted {
+		if raw, exists, err := st.Orch().GetSetting("communication.board"); err != nil {
+			return nil, err
+		} else if exists && strings.TrimSpace(raw) != "" {
+			stored, err := parseBoardConfigValue(raw)
+			if err != nil {
+				return nil, err
+			}
+			effectiveBoard = stored
+		}
+	}
+	if effectiveBoard.Mode == "skill" {
+		changes, err := workspace.PlanBoardArtifacts(ws, true, effectiveBoard.Heartbeat())
 		if err != nil {
 			return nil, err
 		}
@@ -110,12 +131,6 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 			return nil, err
 		}
 	}
-
-	st, err := store.Open(ws)
-	if err != nil {
-		return nil, err
-	}
-	defer st.Close()
 
 	if err := workspace.ValidateAgent(ws); err != nil {
 		return nil, err
