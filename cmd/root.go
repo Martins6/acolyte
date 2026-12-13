@@ -105,7 +105,9 @@ func parseEnvStream(r io.Reader, label string) (map[string]string, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for line := 1; scanner.Scan(); line++ {
-		entry := strings.TrimSpace(scanner.Text())
+		// Normalize the line ending, then trim only leading indentation. The
+		// value is taken literally, including trailing spaces and tabs.
+		entry := strings.TrimLeft(strings.TrimSuffix(scanner.Text(), "\r"), " \t")
 		if entry == "" || strings.HasPrefix(entry, "#") {
 			continue
 		}

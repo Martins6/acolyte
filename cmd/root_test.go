@@ -64,6 +64,25 @@ func TestParseSecretOverridesLaterFileWins(t *testing.T) {
 	}
 }
 
+func TestParseSecretOverridesPreservesValueWhitespace(t *testing.T) {
+	body := "TRAILING=value  \nTAB=value\t\nCRLF=crlf-value\r\nLEADING=  padded\n"
+	got, err := parseSecretOverrides(nil, []string{"-"}, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("parseSecretOverrides() error: %v", err)
+	}
+	want := map[string]string{
+		"TRAILING": "value  ",
+		"TAB":      "value\t",
+		"CRLF":     "crlf-value",
+		"LEADING":  "  padded",
+	}
+	for key, value := range want {
+		if got[key] != value {
+			t.Errorf("override[%s] = %q, want %q", key, got[key], value)
+		}
+	}
+}
+
 func TestParseSecretOverridesReadsStdin(t *testing.T) {
 	got, err := parseSecretOverrides(nil, []string{"-"}, strings.NewReader("STDIN_TOKEN=stdin-value\n"))
 	if err != nil {
