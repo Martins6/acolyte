@@ -101,11 +101,14 @@ and the **`acolyte` CLI** (plus `CONFIG.md` for orientation).
 | Scheduled capabilities (heartbeat, dream/learn runs, tasks)            | cron jobs                                                      | `acolyte cron list`                                                              |
 | Identity (name, description), comms settings (channels, allowed users, board) | registry / agent DB                                    | `acolyte status` (identity/activity), `acolyte config <agent> get` (full config) |
 | Persona / self-description                                             | `.acolyte/*.md`                                                | loaded into context (memory-load)                                                |
-| Secrets (bot token, API keys)                                          | `$ACOLYTE_HOME/.env` (global) + `<workspace>/.env` (per-agent) + `--env` overrides | never in-repo; `acolyte config <agent> env [KEY]` reports the winning layer              |
+| Secrets (bot token, API keys)                                          | `$ACOLYTE_HOME/.env` (global) + `<workspace>/.env` (per-agent) + `--env`/`--env-file` overrides | never in-repo; `acolyte config <agent> env [KEY]` reports the winning layer              |
 
-**Secrets precedence [DECISION]:** `--env KEY=VALUE` on the invocation > existing process env >
-`<workspace>/.env` > `$ACOLYTE_HOME/.env`. The CLI and the runtime (daemon adapters, cron shell
-jobs) resolve through the same `internal/secrets` code, and every value carries its source:
+**Secrets precedence [DECISION]:** `--env KEY=VALUE` / `--env-file` on the invocation > existing
+process env > `<workspace>/.env` > `$ACOLYTE_HOME/.env`. `--env-file <path>` (or `--env-file -` for
+stdin) keeps a long-lived command's secret out of `argv`; both flag forms share the `cli` layer, and
+an explicit `--env` wins over an `--env-file` entry for the same key. The CLI and the runtime
+(daemon adapters, cron shell jobs) resolve through the same `internal/secrets` code, and every
+value carries its source:
 `acolyte config <agent> env [KEY]` prints `CONFIG-<KEY>:<source>` labels
 (`.env-global`, `.env-workspace`, `process`, `cli`) with masked values. Both files are gitignored
 and never scaffolded by `acolyte new`. Workspace values are scoped to that agent (returned as a
@@ -584,8 +587,8 @@ Two ways to move a message (both target an agent/session like the CLI below):
 Common targeting flags: `--agent-name <name>` **xor** `--workspace-folder <path>` (if neither, infer
 from a valid pwd), and `--session-id <id>` (optional; default = latest session for `prompt`/`shell`;
 `routine` jobs reject it because they own a `cron:<job ID>` session). Every command also accepts a
-repeatable `--env KEY=VALUE`, which is the highest-precedence secrets layer for that invocation
-(§4).
+repeatable `--env KEY=VALUE` and `--env-file <path>`, which are the highest-precedence secrets
+layer for that invocation (§4).
 
 | Command                                                                                                                                                                                                                                                                                        | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -938,9 +941,11 @@ than re-running it.
 notify-user`** = user-only, never agent, never session (v0 `notify`) (§10.4).
 21. **`synthetic`/`inbox` validated by spike** (2026-11-05, OpenCode v2.2.5): external events reach
     the model + trigger reactions; confirmed request shapes in §5.2; no `--trusted` marker needed.
-22. **Secrets = layered config** (§4): `--env KEY=VALUE` (highest) > process env >
+22. **Secrets = layered config** (§4): `--env KEY=VALUE` / `--env-file` (highest) > process env >
     `<workspace>/.env` > `$ACOLYTE_HOME/.env`; CLI and runtime share one resolver, and
     `acolyte config <agent> env` reports `CONFIG-<KEY>:<source>` provenance with masked values.
+    A secret value never has to appear in `argv`: `--env-file <path>` and `--env-file -` (stdin)
+    both land in the `cli` layer.
     Workspace values are scoped, never process-global. Both files are gitignored and never
     scaffolded.
 23. **One daemon serves all registered agents** (§1/§14); per-agent isolation and supervision
