@@ -746,9 +746,9 @@ func TestAssistantText(t *testing.T) {
 	msgs := []Message{
 		{Type: "assistant", Content: []ContentPart{{Type: "text", Text: "a"}, {Type: "reasoning", Text: "thinking"}, {Type: "text", Text: "b"}}},
 		{Type: "idle", Outcome: "succeeded"},
-		{Type: "assistant", Content: []ContentPart{{Type: "text", Text: "c"}}},
+		{Type: "assistant", Content: []ContentPart{{Type: "text", Text: "c"}, {Type: "reasoning", Text: "thinking"}, {Type: "text", Text: "d"}}},
 	}
-	if got := assistantText(msgs); got != "ab\n\nc" {
-		t.Errorf("assistantText = %q, want %q", got, "ab\n\nc")
+	if got := assistantText(msgs); got != "cd" {
+		t.Errorf("assistantText = %q, want %q", got, "cd")
 	}
 }

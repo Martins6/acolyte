@@ -88,26 +88,29 @@ Behaviour worth remembering when changing this code:
 
 - A marker must be stored **while** the turn runs, not when it finishes — that invariant is what makes
   restart recovery possible. `TestRouterPersistsMarkerBeforeTurnCompletes` guards it.
-- Admission also enqueues a durable acknowledgement (`ack_<inbound>`), so a running turn is never
-  silent even though the typing indicator and 👀 reaction are best-effort. It says only that work
-  started; the reply, an error, or an operator notice reports the outcome. Reconciliation heals a
-  missing ack (crash between marker and ack) using the same stable identity.
+- The 👀 reaction and typing indicator are best-effort. A Telegram turn that runs longer than
+  `telegram.still_processing_after` (default 15m; `off` disables) gets one durable
+  `ACOLYTE SYSTEM MESSAGE: still processing your message.` outbox row (`ack_<inbound>`). The notice
+  is outbox-only and never enters the agent session; the reply, an error, or a terminal notice
+  reports the outcome. Reconciliation enqueues the same row after a restart when the marker's turn is
+  still active or queued.
 - Recovery probes; it never waits and never re-prompts. Escalation is the only path that admits again,
-  and only into a fresh session for input that provably never executed. A session still in flight past
-  the grace window is interrupted and settled as incomplete, but only when this marker is the head
-  turn; a later delivered turn is left alone. The ownership check and interrupt take the per-session
-  turn lock shared by router, cron, and OutboxSink turns. Unknown ownership (marker outside the bounded
-  timeline) stays pending while the session is busy. An unconfirmed interrupt settles without claiming
-  the turn stopped or asking the user to retry while it may still run.
+  and only into a fresh session for input that provably never executed. A busy session is never
+  interrupted on elapsed time: recovery leaves the marker pending and collects the reply when the turn
+  finishes, however long that takes. A later delivered turn is left alone. Escalation takes the
+  per-session turn lock, revalidates that the marker is still queued, and only then abandons the
+  stranded input. Unknown ownership (marker outside the bounded timeline) stays pending while the
+  session is busy.
 - A collection error after admission keeps the marker and the reply identity free. Admission intent is
   recorded before the prompt; if the marker write fails, that timestamp is the durable indeterminate
   signal and replay settles instead of re-admitting. An ambiguous prompt failure (transport, timeout,
   5xx) keeps the intent; only a definitive rejection clears it and replies immediately.
 - Escalation takes the session lock, re-reads the row, and revalidates that the marker is still queued
   before interrupting; a marker that executed while waiting is handed back for a fresh reconcile.
+  Busy turns are never interrupted on elapsed time.
 - The daemon installs the adapter's reconciler before the adapter starts polling, so an initial replay
-  cannot settle a marker-bearing row while recovery is missing. Live user turns are bounded by
-  `liveTurnTimeout`; an expired turn hands its durable marker back to reconciliation.
+  cannot settle a marker-bearing row while recovery is missing. Live user turns carry no wall-clock
+  bound; the durable marker is the recovery handle for however long the turn runs.
 - Cron recovery takes the shared session lock, revalidates the database marker, and consumes it before
   releasing the lock, so concurrent passes cannot route the same output twice. Live turns consume their
   marker in `TurnConfig.OnCollected` while still holding that lock. A run that errors after admission

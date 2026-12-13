@@ -67,16 +67,6 @@ func TestTelegramDaemonEmulatorEndToEnd(t *testing.T) {
 	}
 	reply, found := findReply(messages)
 	if !found {
-		// The daemon sends a durable admission acknowledgement first.
-		waitCtx, cancelWait := context.WithTimeout(ctx, 2*time.Minute)
-		messages, err = server.WaitForChatMessages(waitCtx, 42, 2)
-		cancelWait()
-		if err != nil {
-			t.Fatalf("wait for Telegram reply\nstdout:\n%s\nstderr:\n%s\nerror: %v", stdout(), stderr(), err)
-		}
-		reply, found = findReply(messages)
-	}
-	if !found {
 		t.Fatalf("no canary reply in %+v\nstdout:\n%s\nstderr:\n%s", messages, stdout(), stderr())
 	}
 	if reply.ReplyTo == nil || *reply.ReplyTo != int64(update.Message.ID) {
@@ -92,16 +82,13 @@ func TestTelegramDaemonEmulatorEndToEnd(t *testing.T) {
 	// The emulator records the message as soon as the handler accepts it, but
 	// the daemon still has to persist delivery progress. Wait for the durable
 	// row before stopping so shutdown cannot cancel the in-flight response.
-	deadline := time.Now().Add(30 * time.Second)
+	outboxDeadline := time.Now().Add(30 * time.Second)
 	for {
 		outbox, listErr := st.CommTG().ListOutbox(42)
-		// The admission acknowledgement is its own durable row; the final
-		// reply is a second one.
-		if listErr == nil && len(outbox) == 2 &&
-			outbox[0].Delivery == "sent" && outbox[1].Delivery == "sent" {
+		if listErr == nil && len(outbox) == 1 && outbox[0].Delivery == "sent" {
 			break
 		}
-		if time.Now().After(deadline) {
+		if time.Now().After(outboxDeadline) {
 			t.Fatalf("outbox did not reach sent\nstdout:\n%s\nstderr:\n%s", stdout(), stderr())
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -116,24 +103,14 @@ func TestTelegramDaemonEmulatorEndToEnd(t *testing.T) {
 		t.Fatalf("inbox = %+v, %v; want one processed row", inbox, err)
 	}
 	outbox, err := st.CommTG().ListOutbox(42)
-	if err != nil || len(outbox) != 2 {
-		t.Fatalf("outbox = %+v, %v; want ack + reply rows", outbox, err)
+	if err != nil || len(outbox) != 1 {
+		t.Fatalf("outbox = %+v, %v; want the reply row", outbox, err)
 	}
 	for _, item := range outbox {
 		if item.Delivery != "sent" {
 			t.Errorf("outbox item %+v was not sent", item)
 		}
 	}
-	var sawAck bool
-	for _, message := range messages {
-		if strings.Contains(message.Text, "working on your message") {
-			sawAck = true
-		}
-	}
-	if !sawAck {
-		t.Errorf("messages = %+v, want the acknowledgement", messages)
-	}
-
 	stop()
 }
 
