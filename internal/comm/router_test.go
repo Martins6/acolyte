@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -165,6 +164,26 @@ func (r *outboundRecorder) send(_ context.Context, _ registry.Agent, env envelop
 	return nil
 }
 
+func (r *outboundRecorder) snapshot() []envelope.Envelope {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]envelope.Envelope(nil), r.events...)
+}
+
+// setStillProcessingAfter seeds the Telegram slow-turn delay directly in the
+// agent store so timer tests do not wait the 15m default.
+func (h *routerHarness) setStillProcessingAfter(t *testing.T, value string) {
+	t.Helper()
+	st, release, err := h.pool.Acquire(h.store)
+	if err != nil {
+		t.Fatalf("Acquire() error: %v", err)
+	}
+	defer release()
+	if err := st.CommTG().SetSetting("telegram.still_processing_after", value); err != nil {
+		t.Fatalf("SetSetting() error: %v", err)
+	}
+}
+
 type routerHarness struct {
 	router   *Router
 	pool     *storepool.Pool
@@ -272,17 +291,10 @@ func TestRouterInboundPersistsSessionLinksAndRoutes(t *testing.T) {
 	if err := h.router.HandleInbound(context.Background(), h.agent, env); err != nil {
 		t.Fatalf("HandleInbound() error: %v", err)
 	}
-	if len(h.outbound.events) != 2 {
-		t.Fatalf("outbound events = %d, want ack and reply", len(h.outbound.events))
+	if len(h.outbound.events) != 1 {
+		t.Fatalf("outbound events = %d, want the reply", len(h.outbound.events))
 	}
-	ack := h.outbound.events[0]
-	if ack.ID != ackEnvelopeID(env.ID) || ack.Meta["kind"] != "ack" {
-		t.Errorf("ack = %+v, want identity %q with kind ack", ack, ackEnvelopeID(env.ID))
-	}
-	if !strings.HasPrefix(ack.Content.Text, SystemNoticeMarker) || !strings.Contains(ack.Content.Text, "working") {
-		t.Errorf("ack text = %q, want an honest working notice", ack.Content.Text)
-	}
-	out := h.outbound.events[1]
+	out := h.outbound.events[0]
 	if out.Direction != envelope.DirectionOut || out.Content.Text != "reply" || out.Thread != env.Thread {
 		t.Errorf("outbound = %+v", out)
 	}
@@ -327,11 +339,12 @@ func (f *admittedSignalTurn) RunUserTurn(_ context.Context, _, _ string, cfg ope
 	return &opencode.TurnResult{SessionID: "ses_live", InputID: "msg_live", ResponseText: "done"}, nil
 }
 
-// TestRouterAcknowledgesAtAdmission covers the no-silence invariant: a durable
-// acknowledgement must exist while the turn is still running, not only once
-// collection finishes.
-func TestRouterAcknowledgesAtAdmission(t *testing.T) {
+// TestRouterStillProcessingWhileRunning covers the no-silence invariant: a
+// Telegram turn that outlives the configured delay gets exactly one durable
+// notice while the turn is still running.
+func TestRouterStillProcessingWhileRunning(t *testing.T) {
 	h := newRouterHarness(t, 4)
+	h.setStillProcessingAfter(t, "20ms")
 	env := envelope.New(envelope.DirectionIn, "telegram", envelope.TelegramThread(92),
 		envelope.Party{Kind: envelope.PartyUser, ID: "92"},
 		envelope.Party{Kind: envelope.PartyAgent, ID: "valet"},
@@ -349,40 +362,115 @@ func TestRouterAcknowledgesAtAdmission(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("turn was never admitted")
 	}
-	if len(h.outbound.events) != 1 {
-		t.Fatalf("outbound events mid-turn = %d, want the ack only", len(h.outbound.events))
+
+	var notice envelope.Envelope
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if events := h.outbound.snapshot(); len(events) > 0 {
+			notice = events[0]
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	ack := h.outbound.events[0]
-	if ack.ID != ackEnvelopeID(env.ID) || ack.Meta["kind"] != "ack" {
-		t.Errorf("ack = %+v, want identity %q with kind ack", ack, ackEnvelopeID(env.ID))
+	if notice.ID != stillProcessingEnvelopeID(env.ID) || notice.Meta["kind"] != "still-processing" {
+		t.Fatalf("notice = %+v, want identity %q with kind still-processing", notice, stillProcessingEnvelopeID(env.ID))
 	}
-	if !strings.HasPrefix(ack.Content.Text, SystemNoticeMarker) {
-		t.Errorf("ack text = %q, want the %q marker", ack.Content.Text, SystemNoticeMarker)
+	if !strings.HasPrefix(notice.Content.Text, SystemNoticeMarker) || !strings.Contains(notice.Content.Text, "still processing") {
+		t.Errorf("notice text = %q, want the still-processing marker", notice.Content.Text)
 	}
-	if strings.Contains(strings.ToLower(ack.Content.Text), "complete") {
-		t.Errorf("ack text = %q, must not imply completion", ack.Content.Text)
+	if notice.Meta["reply_to_message_id"] != float64(93) {
+		t.Errorf("notice meta = %+v, want reply_to_message_id preserved", notice.Meta)
 	}
-	if ack.Meta["reply_to_message_id"] != float64(93) {
-		t.Errorf("ack meta = %+v, want reply_to_message_id preserved", ack.Meta)
+	st, release, err := h.pool.Acquire(h.store)
+	if err != nil {
+		t.Fatalf("Acquire() error: %v", err)
+	}
+	item, _, err := st.CommTG().GetInboxByEnvelope(env.ID)
+	release()
+	if err != nil {
+		t.Fatalf("GetInboxByEnvelope() error: %v", err)
+	}
+	if item.PendingReply != "" {
+		t.Errorf("pending reply = %q, want none: the notice must not enter the agent path", item.PendingReply)
 	}
 
 	close(turn.release)
 	if err := <-done; err != nil {
 		t.Fatalf("HandleInbound() error: %v", err)
 	}
-	if len(h.outbound.events) != 2 {
-		t.Fatalf("outbound events = %d, want ack and reply", len(h.outbound.events))
+	events := h.outbound.snapshot()
+	if len(events) != 2 {
+		t.Fatalf("outbound events = %d, want notice and reply", len(events))
 	}
-	if h.outbound.events[1].ID != replyEnvelopeID(env.ID) || h.outbound.events[1].Content.Text != "done" {
-		t.Errorf("reply = %+v, want identity %q with the collected text", h.outbound.events[1], replyEnvelopeID(env.ID))
+	if events[1].ID != replyEnvelopeID(env.ID) || events[1].Content.Text != "done" {
+		t.Errorf("reply = %+v, want identity %q with the collected text", events[1], replyEnvelopeID(env.ID))
 	}
 }
 
-// TestRouterAckFailureDoesNotFailTurn keeps the acknowledgement a courtesy: if
-// its enqueue fails after the marker is durable, the running turn's reply must
-// still be collected and routed.
-func TestRouterAckFailureDoesNotFailTurn(t *testing.T) {
+// TestRouterNoticeInFlightPrecedesReply pins the ordering guarantee: once the
+// turn returns, the reply must not be routed while a slow-turn notice is still
+// being enqueued.
+func TestRouterNoticeInFlightPrecedesReply(t *testing.T) {
 	h := newRouterHarness(t, 4)
+	h.setStillProcessingAfter(t, "1ms")
+	env := envelope.New(envelope.DirectionIn, "telegram", envelope.TelegramThread(100),
+		envelope.Party{Kind: envelope.PartyUser, ID: "100"},
+		envelope.Party{Kind: envelope.PartyAgent, ID: "valet"},
+		envelope.Content{Type: envelope.ContentText, Text: "hello"})
+	h.seedInbound(t, env, 707)
+
+	recorder := &outboundRecorder{}
+	noticeStarted := make(chan struct{})
+	noticeRelease := make(chan struct{})
+	var once sync.Once
+	h.router.outbound = func(ctx context.Context, agent registry.Agent, out envelope.Envelope) error {
+		if out.ID == stillProcessingEnvelopeID(env.ID) {
+			once.Do(func() { close(noticeStarted) })
+			<-noticeRelease
+		}
+		return recorder.send(ctx, agent, out)
+	}
+	turn := &admittedSignalTurn{admitted: make(chan struct{}), release: make(chan struct{})}
+	h.router.turn = turn
+	done := make(chan error, 1)
+	go func() { done <- h.router.HandleInbound(context.Background(), h.agent, env) }()
+
+	select {
+	case <-turn.admitted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("turn was never admitted")
+	}
+	select {
+	case <-noticeStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("still-processing notice never started")
+	}
+
+	close(turn.release)
+	time.Sleep(50 * time.Millisecond)
+	if events := recorder.snapshot(); len(events) != 0 {
+		t.Fatalf("outbound before the notice completed = %+v, want none: the reply must wait for the in-flight notice", events)
+	}
+
+	close(noticeRelease)
+	if err := <-done; err != nil {
+		t.Fatalf("HandleInbound() error: %v", err)
+	}
+	events := recorder.snapshot()
+	if len(events) != 2 {
+		t.Fatalf("outbound events = %d, want notice then reply", len(events))
+	}
+	if events[0].ID != stillProcessingEnvelopeID(env.ID) || events[1].ID != replyEnvelopeID(env.ID) {
+		t.Fatalf("outbound order = [%s, %s], want notice then reply", events[0].ID, events[1].ID)
+	}
+}
+
+// TestRouterNoticeFailureDoesNotFailTurn keeps the notice a courtesy: if its
+// enqueue fails after the marker is durable, the running turn's reply must still
+// be collected and routed.
+func TestRouterNoticeFailureDoesNotFailTurn(t *testing.T) {
+	h := newRouterHarness(t, 4)
+	h.setStillProcessingAfter(t, "10ms")
 	env := envelope.New(envelope.DirectionIn, "telegram", envelope.TelegramThread(94),
 		envelope.Party{Kind: envelope.PartyUser, ID: "94"},
 		envelope.Party{Kind: envelope.PartyAgent, ID: "valet"},
@@ -391,29 +479,41 @@ func TestRouterAckFailureDoesNotFailTurn(t *testing.T) {
 
 	recorder := &outboundRecorder{}
 	h.router.outbound = func(ctx context.Context, agent registry.Agent, out envelope.Envelope) error {
-		if out.ID == ackEnvelopeID(env.ID) {
+		if out.ID == stillProcessingEnvelopeID(env.ID) {
 			return errors.New("queue unavailable")
 		}
 		return recorder.send(ctx, agent, out)
 	}
-	if err := h.router.HandleInbound(context.Background(), h.agent, env); err != nil {
-		t.Fatalf("HandleInbound() error = %v, want the ack failure to be tolerated", err)
+	turn := &admittedSignalTurn{admitted: make(chan struct{}), release: make(chan struct{})}
+	h.router.turn = turn
+	done := make(chan error, 1)
+	go func() { done <- h.router.HandleInbound(context.Background(), h.agent, env) }()
+	select {
+	case <-turn.admitted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("turn was never admitted")
 	}
-	if len(recorder.events) != 1 || recorder.events[0].Content.Text != "reply" {
-		t.Errorf("outbound = %+v, want the collected reply", recorder.events)
+	time.Sleep(50 * time.Millisecond)
+	close(turn.release)
+	if err := <-done; err != nil {
+		t.Fatalf("HandleInbound() error = %v, want the notice failure to be tolerated", err)
+	}
+	events := recorder.snapshot()
+	if len(events) != 1 || events[0].Content.Text != "done" {
+		t.Errorf("outbound = %+v, want the collected reply", events)
 	}
 }
 
-// TestRouterAckIsIdempotent exercises the same enqueue path as production: the
-// stable ack identity plus the outbox unique index must collapse a repeated
-// admission into one row.
-func TestRouterAckIsIdempotent(t *testing.T) {
+// TestRouterStillProcessingIsIdempotent exercises the same enqueue path as
+// production: the stable notice identity plus the outbox unique index must
+// collapse a repeated enqueue into one row.
+func TestRouterStillProcessingIsIdempotent(t *testing.T) {
 	h := newRouterHarness(t, 4)
 	env := envelope.New(envelope.DirectionIn, "telegram", envelope.TelegramThread(99),
 		envelope.Party{Kind: envelope.PartyUser, ID: "99"},
 		envelope.Party{Kind: envelope.PartyAgent, ID: "valet"},
 		envelope.Content{Type: envelope.ContentText, Text: "hello"})
-	if ackEnvelopeID(env.ID) == replyEnvelopeID(env.ID) {
+	if stillProcessingEnvelopeID(env.ID) == replyEnvelopeID(env.ID) {
 		t.Fatal("ack and reply identities must not collide")
 	}
 
@@ -431,8 +531,8 @@ func TestRouterAckIsIdempotent(t *testing.T) {
 		return err
 	}
 	for attempt := 0; attempt < 2; attempt++ {
-		if err := h.router.sendAck(context.Background(), h.agent, env); err != nil {
-			t.Fatalf("sendAck() attempt %d error: %v", attempt, err)
+		if err := h.router.sendStillProcessing(context.Background(), h.agent, env); err != nil {
+			t.Fatalf("sendStillProcessing() attempt %d error: %v", attempt, err)
 		}
 	}
 
@@ -445,8 +545,8 @@ func TestRouterAckIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListOutbox() error: %v", err)
 	}
-	if len(outbox) != 1 || outbox[0].EnvelopeID != ackEnvelopeID(env.ID) {
-		t.Fatalf("outbox = %+v, want one ack row", outbox)
+	if len(outbox) != 1 || outbox[0].EnvelopeID != stillProcessingEnvelopeID(env.ID) {
+		t.Fatalf("outbox = %+v, want one notice row", outbox)
 	}
 }
 
@@ -561,8 +661,8 @@ func TestRouterPostAdmissionErrorLeavesTurnForRecovery(t *testing.T) {
 	if err := h.router.HandleInbound(context.Background(), h.agent, env); err == nil {
 		t.Fatal("HandleInbound() error = nil, want the collection error")
 	}
-	if len(h.outbound.events) != 1 || h.outbound.events[0].ID != ackEnvelopeID(env.ID) {
-		t.Fatalf("outbound events = %+v, want only the ack; the reply slot must stay free", h.outbound.events)
+	if len(h.outbound.events) != 0 {
+		t.Fatalf("outbound events = %+v, want no reply while recovery owns it", h.outbound.events)
 	}
 
 	st, release, err := h.pool.Acquire(h.store)
@@ -585,61 +685,45 @@ func TestRouterPostAdmissionErrorLeavesTurnForRecovery(t *testing.T) {
 	}
 }
 
-// slowAdmittedTurn admits, then blocks until the turn context expires.
-type slowAdmittedTurn struct{}
+// noDeadlineTurn admits, then asserts the router left the turn unbounded.
+type noDeadlineTurn struct {
+	t *testing.T
+}
 
-func (slowAdmittedTurn) RunUserTurn(ctx context.Context, _, _ string, cfg opencode.TurnConfig) (*opencode.TurnResult, error) {
-	if cfg.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, cfg.Timeout)
-		defer cancel()
+func (f noDeadlineTurn) RunUserTurn(_ context.Context, _, _ string, cfg opencode.TurnConfig) (*opencode.TurnResult, error) {
+	if cfg.Timeout != 0 {
+		f.t.Errorf("cfg.Timeout = %s, want no wall-clock bound", cfg.Timeout)
 	}
 	if cfg.OnAdmitted != nil {
 		if err := cfg.OnAdmitted(opencode.Admitted{SessionID: "ses_live", InputID: "msg_live"}); err != nil {
 			return nil, err
 		}
 	}
-	<-ctx.Done()
-	return &opencode.TurnResult{SessionID: "ses_live", InputID: "msg_live"}, ctx.Err()
+	return &opencode.TurnResult{SessionID: "ses_live", InputID: "msg_live", ResponseText: "done"}, nil
 }
 
-// TestRouterBoundsLiveTurn verifies a wedged live turn cannot hold the inbound
-// claim forever: the configured deadline returns control to the adapter with
-// the marker still durable.
-func TestRouterBoundsLiveTurn(t *testing.T) {
-	old := liveTurnTimeout
-	liveTurnTimeout = 25 * time.Millisecond
-	t.Cleanup(func() { liveTurnTimeout = old })
-
+// TestRouterDoesNotBoundLiveTurn verifies a user turn carries no wall-clock
+// deadline: a long turn runs until it finishes.
+func TestRouterDoesNotBoundLiveTurn(t *testing.T) {
 	h := newRouterHarness(t, 4)
-	h.router.turn = slowAdmittedTurn{}
+	h.router.turn = noDeadlineTurn{t: t}
 	env := envelope.New(envelope.DirectionIn, "telegram", envelope.TelegramThread(84),
 		envelope.Party{Kind: envelope.PartyUser, ID: "84"},
 		envelope.Party{Kind: envelope.PartyAgent, ID: "valet"},
 		envelope.Content{Type: envelope.ContentText, Text: "hello"})
 	h.seedInbound(t, env, 706)
 
-	start := time.Now()
-	if err := h.router.HandleInbound(context.Background(), h.agent, env); err == nil {
-		t.Fatal("HandleInbound() error = nil, want the live turn deadline")
+	if err := h.router.HandleInbound(context.Background(), h.agent, env); err != nil {
+		t.Fatalf("HandleInbound() error = %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("HandleInbound() took %s, want the bounded turn timeout", elapsed)
+	var reply string
+	for _, out := range h.outbound.events {
+		if out.ID == replyEnvelopeID(env.ID) {
+			reply = out.Content.Text
+		}
 	}
-	if len(h.outbound.events) != 1 || h.outbound.events[0].ID != ackEnvelopeID(env.ID) {
-		t.Fatalf("outbound = %+v, want only the ack", h.outbound.events)
-	}
-	st, release, err := h.pool.Acquire(h.store)
-	if err != nil {
-		t.Fatalf("Acquire() error: %v", err)
-	}
-	defer release()
-	item, _, err := st.CommTG().GetInboxByEnvelope(env.ID)
-	if err != nil {
-		t.Fatalf("GetInboxByEnvelope() error: %v", err)
-	}
-	if item.OpenCodeMessageID != "msg_live" || item.ProcessedAt != nil {
-		t.Errorf("inbox = %+v, want the durable marker left for recovery", item)
+	if reply != "done" {
+		t.Errorf("reply = %q, want %q", reply, "done")
 	}
 }
 
@@ -811,8 +895,8 @@ func TestRouterAdmittedTurnErrorLeavesReplyIdentityFree(t *testing.T) {
 	if err := h.router.HandleInbound(context.Background(), h.agent, env); err == nil {
 		t.Fatal("HandleInbound() error = nil, want error")
 	}
-	if len(h.outbound.events) != 1 || h.outbound.events[0].ID != ackEnvelopeID(env.ID) {
-		t.Errorf("outbound = %+v, want only the ack with the reply slot free", h.outbound.events)
+	if len(h.outbound.events) != 0 {
+		t.Errorf("outbound = %+v, want no reply while recovery owns it", h.outbound.events)
 	}
 	st, release, err := h.pool.Acquire(h.store)
 	if err != nil {
@@ -941,14 +1025,11 @@ func TestRouterTurnSurvivesAdmittedPersistenceFailure(t *testing.T) {
 	if err := h.router.HandleInbound(context.Background(), h.agent, env); err != nil {
 		t.Fatalf("HandleInbound() error: %v, want tolerated ErrInboundNotFound", err)
 	}
-	if len(h.outbound.events) != 2 {
-		t.Fatalf("outbound events = %d, want ack and reply", len(h.outbound.events))
+	if len(h.outbound.events) != 1 {
+		t.Fatalf("outbound events = %d, want the reply", len(h.outbound.events))
 	}
-	if h.outbound.events[0].ID != ackEnvelopeID(env.ID) {
-		t.Errorf("ack id = %q, want %q", h.outbound.events[0].ID, ackEnvelopeID(env.ID))
-	}
-	if h.outbound.events[1].Content.Text != "reply" {
-		t.Errorf("reply text = %q, want %q", h.outbound.events[1].Content.Text, "reply")
+	if h.outbound.events[0].Content.Text != "reply" {
+		t.Errorf("reply text = %q, want %q", h.outbound.events[0].Content.Text, "reply")
 	}
 }
 
@@ -1082,18 +1163,15 @@ func TestRecoverSettlesAfterAttemptBudget(t *testing.T) {
 		t.Errorf("interrupted = %v, want no further attempts once the budget is spent", prober.interrupted)
 	}
 
-	if len(h.outbound.events) != 2 {
-		t.Fatalf("outbound events = %d, want healed ack and notice", len(h.outbound.events))
+	if len(h.outbound.events) != 1 {
+		t.Fatalf("outbound events = %d, want the notice", len(h.outbound.events))
 	}
-	if h.outbound.events[0].ID != ackEnvelopeID(env.ID) {
-		t.Errorf("first outbound = %q, want healed ack %q", h.outbound.events[0].ID, ackEnvelopeID(env.ID))
-	}
-	notice := h.outbound.events[1]
+	notice := h.outbound.events[0]
 	if !strings.HasPrefix(notice.Content.Text, SystemNoticeMarker) {
 		t.Errorf("notice = %q, want the %q marker", notice.Content.Text, SystemNoticeMarker)
 	}
-	if notice.ID == replyEnvelopeID(env.ID) || notice.ID == ackEnvelopeID(env.ID) {
-		t.Errorf("notice id = %q, must not collide with the reply or ack identities", notice.ID)
+	if notice.ID != "sys_"+env.ID {
+		t.Errorf("notice id = %q, want %q", notice.ID, "sys_"+env.ID)
 	}
 
 	st, release, err := h.pool.Acquire(h.store)
@@ -1139,11 +1217,8 @@ func TestRecoverSettlesWhenPayloadIsGone(t *testing.T) {
 	if outcome != ReconcileUnrecoverable {
 		t.Fatalf("outcome = %v, want unrecoverable", outcome)
 	}
-	if len(h.outbound.events) != 2 || !strings.HasPrefix(h.outbound.events[1].Content.Text, SystemNoticeMarker) {
-		t.Errorf("outbound = %+v, want healed ack and one explicit notice", h.outbound.events)
-	}
-	if h.outbound.events[0].ID != ackEnvelopeID(env.ID) {
-		t.Errorf("first outbound = %q, want healed ack %q", h.outbound.events[0].ID, ackEnvelopeID(env.ID))
+	if len(h.outbound.events) != 1 || !strings.HasPrefix(h.outbound.events[0].Content.Text, SystemNoticeMarker) {
+		t.Errorf("outbound = %+v, want one explicit notice", h.outbound.events)
 	}
 }
 
@@ -1177,13 +1252,10 @@ func TestReconcileRecoversDeliveredTurn(t *testing.T) {
 	if outcome != ReconcileRecovered {
 		t.Fatalf("outcome = %v, want recovered", outcome)
 	}
-	if len(h.outbound.events) != 2 {
-		t.Fatalf("outbound events = %d, want healed ack and reply", len(h.outbound.events))
+	if len(h.outbound.events) != 1 {
+		t.Fatalf("outbound events = %d, want the reply", len(h.outbound.events))
 	}
-	if h.outbound.events[0].ID != ackEnvelopeID(env.ID) {
-		t.Errorf("first outbound = %q, want healed ack %q", h.outbound.events[0].ID, ackEnvelopeID(env.ID))
-	}
-	got := h.outbound.events[1]
+	got := h.outbound.events[0]
 	if got.ID != replyEnvelopeID(env.ID) {
 		t.Errorf("outbound id = %q, want %q", got.ID, replyEnvelopeID(env.ID))
 	}
@@ -1273,8 +1345,8 @@ func TestReconcileLeavesTransientProbeErrorPending(t *testing.T) {
 			if outcome != ReconcileStillPending {
 				t.Fatalf("outcome = %v, want still-pending", outcome)
 			}
-			if len(h.outbound.events) != 1 || h.outbound.events[0].ID != ackEnvelopeID(env.ID) {
-				t.Errorf("outbound events = %+v, want only the healed ack", h.outbound.events)
+			if len(h.outbound.events) != 0 {
+				t.Errorf("outbound events = %+v, want no notice before the delay", h.outbound.events)
 			}
 		})
 	}
@@ -1326,11 +1398,11 @@ func TestReconcileSettlesPermanentProbeError(t *testing.T) {
 // healed ack, one system notice, and a processed inbound row.
 func assertSettledWithNotice(t *testing.T, h *routerHarness, env envelope.Envelope) {
 	t.Helper()
-	if len(h.outbound.events) != 2 || h.outbound.events[1].ID != "sys_"+env.ID {
-		t.Fatalf("outbound events = %+v, want healed ack and a system notice", h.outbound.events)
+	if len(h.outbound.events) != 1 || h.outbound.events[0].ID != "sys_"+env.ID {
+		t.Fatalf("outbound events = %+v, want one system notice", h.outbound.events)
 	}
-	if !strings.HasPrefix(h.outbound.events[1].Content.Text, SystemNoticeMarker) {
-		t.Errorf("notice = %q, want the %q marker", h.outbound.events[1].Content.Text, SystemNoticeMarker)
+	if !strings.HasPrefix(h.outbound.events[0].Content.Text, SystemNoticeMarker) {
+		t.Errorf("notice = %q, want the %q marker", h.outbound.events[0].Content.Text, SystemNoticeMarker)
 	}
 	st, release, err := h.pool.Acquire(h.store)
 	if err != nil {
@@ -1369,16 +1441,17 @@ func TestReconcileLeavesRunningTurnAlone(t *testing.T) {
 	if outcome != ReconcileStillPending {
 		t.Fatalf("outcome = %v, want still-pending", outcome)
 	}
-	if len(h.outbound.events) != 1 || h.outbound.events[0].ID != ackEnvelopeID(env.ID) {
-		t.Errorf("outbound events = %+v, want only the healed ack while the turn runs", h.outbound.events)
+	if len(h.outbound.events) != 0 {
+		t.Errorf("outbound events = %+v, want no notice before the delay", h.outbound.events)
 	}
 }
 
-// TestReconcileHealsMissingAdmissionAck covers the crash window between
-// persisting the marker and enqueuing the ack. Recovery must enqueue it, and
-// repeated passes must still leave exactly one row.
-func TestReconcileHealsMissingAdmissionAck(t *testing.T) {
+// TestReconcileStillProcessingAfterDelay covers the crash window between
+// admission and the live timer: once the delay has elapsed, recovery enqueues
+// the notice, and repeated passes keep exactly one row.
+func TestReconcileStillProcessingAfterDelay(t *testing.T) {
 	h := newRouterHarness(t, 4)
+	h.setStillProcessingAfter(t, "20ms")
 	h.router.turn = &fakeProber{
 		session:   &opencode.SessionInfo{ID: "ses_1", Time: opencode.SessionTime{Busy: 2, Idle: 1}},
 		nextFound: true,
@@ -1387,7 +1460,7 @@ func TestReconcileHealsMissingAdmissionAck(t *testing.T) {
 		envelope.Party{Kind: envelope.PartyUser, ID: "85"},
 		envelope.Party{Kind: envelope.PartyAgent, ID: "valet"},
 		envelope.Content{Type: envelope.ContentText, Text: "hello"})
-	h.seedAdmitted(t, env, 405, "ses_1", "msg_in")
+	h.seedStranded(t, env, 405, "ses_1", "msg_in", 0, time.Now().UTC().Add(-time.Minute))
 
 	h.router.outbound = func(_ context.Context, _ registry.Agent, out envelope.Envelope) error {
 		st, release, err := h.pool.Acquire(h.store)
@@ -1421,15 +1494,15 @@ func TestReconcileHealsMissingAdmissionAck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListOutbox() error: %v", err)
 	}
-	if len(outbox) != 1 || outbox[0].EnvelopeID != ackEnvelopeID(env.ID) {
-		t.Fatalf("outbox = %+v, want exactly one healed ack", outbox)
+	if len(outbox) != 1 || outbox[0].EnvelopeID != stillProcessingEnvelopeID(env.ID) {
+		t.Fatalf("outbox = %+v, want exactly one notice row", outbox)
 	}
 }
 
-// TestReconcileInterruptsBusyTurnAfterGrace closes the "busy forever" hole: a
-// session that is still in flight past the grace window is interrupted and the
-// message is settled as incomplete instead of being left pending forever.
-func TestReconcileInterruptsBusyTurnAfterGrace(t *testing.T) {
+// TestReconcileLeavesLongBusyTurnAlone verifies turns have no wall-clock
+// deadline: a session busy with this marker is left alone however old the
+// admission is, and is never interrupted.
+func TestReconcileLeavesLongBusyTurnAlone(t *testing.T) {
 	h := newRouterHarness(t, 4)
 	prober := &fakeProber{
 		session:   &opencode.SessionInfo{ID: "ses_busy", Time: opencode.SessionTime{Busy: 2, Idle: 1}},
@@ -1440,21 +1513,29 @@ func TestReconcileInterruptsBusyTurnAfterGrace(t *testing.T) {
 		envelope.Party{Kind: envelope.PartyUser, ID: "79"},
 		envelope.Party{Kind: envelope.PartyAgent, ID: "valet"},
 		envelope.Content{Type: envelope.ContentText, Text: "hello"})
-	h.seedStranded(t, env, 410, "ses_busy", "msg_in", 0, time.Now().UTC().Add(-2*resumeGraceWindow))
+	h.seedStranded(t, env, 410, "ses_busy", "msg_in", 0, time.Now().UTC().Add(-24*time.Hour))
 
 	outcome, err := h.router.Reconcile(context.Background(), h.agent, env)
 	if err != nil {
 		t.Fatalf("Reconcile() error: %v", err)
 	}
-	if outcome != ReconcileUnrecoverable {
-		t.Fatalf("outcome = %v, want unrecoverable", outcome)
+	if outcome != ReconcileStillPending {
+		t.Fatalf("outcome = %v, want still-pending", outcome)
 	}
-	if len(prober.interrupted) != 1 || prober.interrupted[0] != "ses_busy" {
-		t.Errorf("interrupted = %v, want the busy session interrupted", prober.interrupted)
+	if len(prober.interrupted) != 0 {
+		t.Errorf("interrupted = %v, want the busy turn left alone", prober.interrupted)
 	}
-	assertSettledWithNotice(t, h, env)
-	if len(h.outbound.events) == 2 && !strings.Contains(h.outbound.events[1].Content.Text, "still running") {
-		t.Errorf("notice = %q, want the busy-turn wording", h.outbound.events[1].Content.Text)
+	st, release, err := h.pool.Acquire(h.store)
+	if err != nil {
+		t.Fatalf("Acquire() error: %v", err)
+	}
+	defer release()
+	item, _, err := st.CommTG().GetInboxByEnvelope(env.ID)
+	if err != nil {
+		t.Fatalf("GetInboxByEnvelope() error: %v", err)
+	}
+	if item.ProcessedAt != nil {
+		t.Error("row was settled despite a running turn")
 	}
 }
 
@@ -1487,14 +1568,15 @@ func TestReconcileCollectsFinishedTurnWithoutInterruptingLaterTurn(t *testing.T)
 	if len(prober.interrupted) != 0 {
 		t.Errorf("interrupted = %v, want the later turn left alone", prober.interrupted)
 	}
-	if len(h.outbound.events) != 2 || h.outbound.events[1].Content.Text != "the first answer" {
-		t.Fatalf("outbound = %+v, want healed ack and the first answer", h.outbound.events)
+	if len(h.outbound.events) != 1 || h.outbound.events[0].Content.Text != "the first answer" {
+		t.Fatalf("outbound = %+v, want the first answer", h.outbound.events)
 	}
 }
 
-// TestReconcileInterruptsWhenLaterInputIsQueued establishes the other side of
-// ownership: a queued next input means the marker's turn is still the head.
-func TestReconcileInterruptsWhenLaterInputIsQueued(t *testing.T) {
+// TestReconcileLeavesHeadTurnWithQueuedLaterInputAlone establishes the
+// ownership side: a queued next input means the marker's turn is still the
+// head, so recovery waits instead of interrupting it.
+func TestReconcileLeavesHeadTurnWithQueuedLaterInputAlone(t *testing.T) {
 	h := newRouterHarness(t, 4)
 	prober := &fakeProber{
 		session:   &opencode.SessionInfo{ID: "ses_busy", Time: opencode.SessionTime{Busy: 2, Idle: 1}},
@@ -1512,13 +1594,12 @@ func TestReconcileInterruptsWhenLaterInputIsQueued(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Reconcile() error: %v", err)
 	}
-	if outcome != ReconcileUnrecoverable {
-		t.Fatalf("outcome = %v, want unrecoverable", outcome)
+	if outcome != ReconcileStillPending {
+		t.Fatalf("outcome = %v, want still-pending", outcome)
 	}
-	if len(prober.interrupted) != 1 || prober.interrupted[0] != "ses_busy" {
-		t.Errorf("interrupted = %v, want the head turn interrupted", prober.interrupted)
+	if len(prober.interrupted) != 0 {
+		t.Errorf("interrupted = %v, want the head turn left alone", prober.interrupted)
 	}
-	assertSettledWithNotice(t, h, env)
 }
 
 // TestReconcileLeavesQueuedMarkerAlone covers an input that has not executed:
@@ -1546,44 +1627,6 @@ func TestReconcileLeavesQueuedMarkerAlone(t *testing.T) {
 	}
 	if len(prober.interrupted) != 0 {
 		t.Errorf("interrupted = %v, want no interrupt for a queued input", prober.interrupted)
-	}
-}
-
-// TestReconcileBusyStopNotConfirmed checks the honest wording when an interrupt
-// is rejected: the notice must not claim the turn was stopped.
-func TestReconcileBusyStopNotConfirmed(t *testing.T) {
-	h := newRouterHarness(t, 4)
-	prober := &fakeProber{
-		session:      &opencode.SessionInfo{ID: "ses_busy", Time: opencode.SessionTime{Busy: 2, Idle: 1}},
-		nextFound:    true,
-		interruptErr: &opencode.APIError{Status: http.StatusForbidden},
-	}
-	h.router.turn = prober
-	env := envelope.New(envelope.DirectionIn, "telegram", envelope.TelegramThread(91),
-		envelope.Party{Kind: envelope.PartyUser, ID: "91"},
-		envelope.Party{Kind: envelope.PartyAgent, ID: "valet"},
-		envelope.Content{Type: envelope.ContentText, Text: "hello"})
-	h.seedStranded(t, env, 414, "ses_busy", "msg_in", 0, time.Now().UTC().Add(-2*resumeGraceWindow))
-
-	outcome, err := h.router.Reconcile(context.Background(), h.agent, env)
-	if err != nil {
-		t.Fatalf("Reconcile() error: %v", err)
-	}
-	if outcome != ReconcileUnrecoverable {
-		t.Fatalf("outcome = %v, want unrecoverable", outcome)
-	}
-	assertSettledWithNotice(t, h, env)
-	if len(h.outbound.events) == 2 {
-		notice := h.outbound.events[1].Content.Text
-		if !strings.Contains(notice, "could not be confirmed") {
-			t.Errorf("notice = %q, want the unconfirmed-stop wording", notice)
-		}
-		if strings.Contains(notice, "was interrupted") {
-			t.Errorf("notice = %q, must not claim an unconfirmed interruption", notice)
-		}
-		if strings.Contains(notice, "Send it again") {
-			t.Errorf("notice = %q, must not recommend retrying while execution may continue", notice)
-		}
 	}
 }
 
@@ -1703,18 +1746,18 @@ func TestReconcileClassifiesIdleTurn(t *testing.T) {
 				t.Fatalf("outcome = %v, want %v", outcome, tc.want)
 			}
 			if tc.pending {
-				if len(h.outbound.events) != 1 || h.outbound.events[0].ID != ackEnvelopeID(env.ID) {
-					t.Errorf("outbound events = %+v, want only the healed ack", h.outbound.events)
+				if len(h.outbound.events) != 0 {
+					t.Errorf("outbound events = %+v, want no notice before the delay", h.outbound.events)
 				}
 				return
 			}
 			// A consumed turn with nothing to collect is terminal: it must be
 			// settled with an explicit notice, not retried forever.
-			if len(h.outbound.events) != 2 || h.outbound.events[1].ID != "sys_"+env.ID {
-				t.Fatalf("outbound events = %+v, want healed ack and a system notice", h.outbound.events)
+			if len(h.outbound.events) != 1 || h.outbound.events[0].ID != "sys_"+env.ID {
+				t.Fatalf("outbound events = %+v, want one system notice", h.outbound.events)
 			}
-			if !strings.HasPrefix(h.outbound.events[1].Content.Text, SystemNoticeMarker) {
-				t.Errorf("notice = %q, want the %q marker", h.outbound.events[1].Content.Text, SystemNoticeMarker)
+			if !strings.HasPrefix(h.outbound.events[0].Content.Text, SystemNoticeMarker) {
+				t.Errorf("notice = %q, want the %q marker", h.outbound.events[0].Content.Text, SystemNoticeMarker)
 			}
 			st, release, err := h.pool.Acquire(h.store)
 			if err != nil {
@@ -2107,17 +2150,218 @@ func TestRouterNewCommandConcurrency(t *testing.T) {
 	if h.turn.maxActive != 1 {
 		t.Errorf("max active turns = %d, want 1 for the same thread", h.turn.maxActive)
 	}
-	if len(h.outbound.events) != 3 {
-		t.Fatalf("outbound events = %d, want ack, reply, and /new reply", len(h.outbound.events))
+	if len(h.outbound.events) != 2 {
+		t.Fatalf("outbound events = %d, want reply and /new reply", len(h.outbound.events))
 	}
-	if h.outbound.events[1].Content.Text != "reply" {
-		t.Errorf("slow turn reply = %q, want %q", h.outbound.events[1].Content.Text, "reply")
+	if h.outbound.events[0].Content.Text != "reply" {
+		t.Errorf("slow turn reply = %q, want %q", h.outbound.events[0].Content.Text, "reply")
 	}
-	if h.outbound.events[2].Content.Text != NewSessionReply {
+	if h.outbound.events[1].Content.Text != NewSessionReply {
 		t.Errorf("last outbound text = %q, want %q after the turn finished",
-			h.outbound.events[2].Content.Text, NewSessionReply)
+			h.outbound.events[1].Content.Text, NewSessionReply)
 	}
 	if h.hasSession(t, thread) {
 		t.Error("thread mapping still exists after /new")
+	}
+}
+
+func TestRouterNoticeDisabled(t *testing.T) {
+	h := newRouterHarness(t, 4)
+	h.setStillProcessingAfter(t, "off")
+	env := envelope.New(envelope.DirectionIn, "telegram", envelope.TelegramThread(95),
+		envelope.Party{Kind: envelope.PartyUser, ID: "95"},
+		envelope.Party{Kind: envelope.PartyAgent, ID: "valet"},
+		envelope.Content{Type: envelope.ContentText, Text: "hello"})
+	h.seedInbound(t, env, 702)
+
+	turn := &admittedSignalTurn{admitted: make(chan struct{}), release: make(chan struct{})}
+	h.router.turn = turn
+	done := make(chan error, 1)
+	go func() { done <- h.router.HandleInbound(context.Background(), h.agent, env) }()
+	<-turn.admitted
+	time.Sleep(50 * time.Millisecond)
+	if events := h.outbound.snapshot(); len(events) != 0 {
+		t.Fatalf("outbound events = %+v, want no notice when off", events)
+	}
+	close(turn.release)
+	if err := <-done; err != nil {
+		t.Fatalf("HandleInbound() error: %v", err)
+	}
+	events := h.outbound.snapshot()
+	if len(events) != 1 || events[0].Content.Text != "done" {
+		t.Fatalf("outbound = %+v, want only the reply", events)
+	}
+}
+
+func TestRouterNoticeIsTelegramOnly(t *testing.T) {
+	h := newRouterHarness(t, 4)
+	h.setStillProcessingAfter(t, "10ms")
+	env := envelope.New(envelope.DirectionIn, "slack", "slack:1",
+		envelope.Party{Kind: envelope.PartyUser, ID: "1"},
+		envelope.Party{Kind: envelope.PartyAgent, ID: "valet"},
+		envelope.Content{Type: envelope.ContentText, Text: "hello"})
+	h.seedInbound(t, env, 703)
+
+	turn := &admittedSignalTurn{admitted: make(chan struct{}), release: make(chan struct{})}
+	h.router.turn = turn
+	done := make(chan error, 1)
+	go func() { done <- h.router.HandleInbound(context.Background(), h.agent, env) }()
+	<-turn.admitted
+	time.Sleep(50 * time.Millisecond)
+	if events := h.outbound.snapshot(); len(events) != 0 {
+		t.Fatalf("outbound events = %+v, want no notice outside telegram", events)
+	}
+	close(turn.release)
+	if err := <-done; err != nil {
+		t.Fatalf("HandleInbound() error: %v", err)
+	}
+	events := h.outbound.snapshot()
+	if len(events) != 1 || events[0].Content.Text != "done" {
+		t.Fatalf("outbound = %+v, want only the reply", events)
+	}
+}
+
+func TestReconcileNoticeDisabled(t *testing.T) {
+	h := newRouterHarness(t, 4)
+	h.setStillProcessingAfter(t, "off")
+	h.router.turn = &fakeProber{
+		session:   &opencode.SessionInfo{ID: "ses_1", Time: opencode.SessionTime{Busy: 2, Idle: 1}},
+		nextFound: true,
+	}
+	env := envelope.New(envelope.DirectionIn, "telegram", envelope.TelegramThread(96),
+		envelope.Party{Kind: envelope.PartyUser, ID: "96"},
+		envelope.Party{Kind: envelope.PartyAgent, ID: "valet"},
+		envelope.Content{Type: envelope.ContentText, Text: "hello"})
+	h.seedStranded(t, env, 704, "ses_1", "msg_in", 0, time.Now().UTC().Add(-time.Hour))
+
+	outcome, err := h.router.Reconcile(context.Background(), h.agent, env)
+	if err != nil {
+		t.Fatalf("Reconcile() error: %v", err)
+	}
+	if outcome != ReconcileStillPending {
+		t.Fatalf("outcome = %v, want still-pending", outcome)
+	}
+	if events := h.outbound.snapshot(); len(events) != 0 {
+		t.Fatalf("outbound events = %+v, want no notice when off", events)
+	}
+}
+
+func TestReconcileNoticeNotSentForRecoveredTurn(t *testing.T) {
+	h := newRouterHarness(t, 4)
+	h.setStillProcessingAfter(t, "1ms")
+	h.router.turn = &fakeProber{
+		delivered: true,
+		collected: &opencode.TurnResult{SessionID: "ses_1", InputID: "msg_in", ResponseText: "the answer"},
+		session:   &opencode.SessionInfo{ID: "ses_1", Time: opencode.SessionTime{Busy: 1, Idle: 2}},
+	}
+	env := envelope.New(envelope.DirectionIn, "telegram", envelope.TelegramThread(97),
+		envelope.Party{Kind: envelope.PartyUser, ID: "97"},
+		envelope.Party{Kind: envelope.PartyAgent, ID: "valet"},
+		envelope.Content{Type: envelope.ContentText, Text: "hello"})
+	h.seedStranded(t, env, 705, "ses_1", "msg_in", 0, time.Now().UTC().Add(-time.Hour))
+
+	outcome, err := h.router.Reconcile(context.Background(), h.agent, env)
+	if err != nil {
+		t.Fatalf("Reconcile() error: %v", err)
+	}
+	if outcome != ReconcileRecovered {
+		t.Fatalf("outcome = %v, want recovered", outcome)
+	}
+	events := h.outbound.snapshot()
+	if len(events) != 1 || events[0].Content.Text != "the answer" {
+		t.Fatalf("outbound = %+v, want only the recovered reply", events)
+	}
+}
+
+func TestReconcileNoticeNotSentForStrandedTurn(t *testing.T) {
+	h := newRouterHarness(t, 4)
+	h.setStillProcessingAfter(t, "1ms")
+	h.router.turn = &fakeProber{
+		pending: true,
+		session: &opencode.SessionInfo{ID: "ses_1", Time: opencode.SessionTime{Busy: 1, Idle: 2}},
+	}
+	env := envelope.New(envelope.DirectionIn, "telegram", envelope.TelegramThread(98),
+		envelope.Party{Kind: envelope.PartyUser, ID: "98"},
+		envelope.Party{Kind: envelope.PartyAgent, ID: "valet"},
+		envelope.Content{Type: envelope.ContentText, Text: "hello"})
+	h.seedStranded(t, env, 706, "ses_1", "msg_in", 0, time.Now().UTC().Add(-time.Hour))
+
+	outcome, err := h.router.Reconcile(context.Background(), h.agent, env)
+	if err != nil {
+		t.Fatalf("Reconcile() error: %v", err)
+	}
+	if outcome != ReconcileStranded {
+		t.Fatalf("outcome = %v, want stranded", outcome)
+	}
+	if events := h.outbound.snapshot(); len(events) != 0 {
+		t.Fatalf("outbound events = %+v, want no notice for a stranded input", events)
+	}
+}
+
+// TestReconcileNoticeUsesDistinctIdentityFromLegacyAck guarantees an upgrade
+// cannot lose the slow-turn notice: old versions persisted a sent
+// ack_<inbound> row, so the notice needs its own deterministic identity.
+func TestReconcileNoticeUsesDistinctIdentityFromLegacyAck(t *testing.T) {
+	h := newRouterHarness(t, 4)
+	h.setStillProcessingAfter(t, "20ms")
+	h.router.turn = &fakeProber{
+		session:   &opencode.SessionInfo{ID: "ses_1", Time: opencode.SessionTime{Busy: 2, Idle: 1}},
+		nextFound: true,
+	}
+	env := envelope.New(envelope.DirectionIn, "telegram", envelope.TelegramThread(86),
+		envelope.Party{Kind: envelope.PartyUser, ID: "86"},
+		envelope.Party{Kind: envelope.PartyAgent, ID: "valet"},
+		envelope.Content{Type: envelope.ContentText, Text: "hello"})
+	h.seedStranded(t, env, 407, "ses_1", "msg_in", 0, time.Now().UTC().Add(-time.Minute))
+
+	st, release, err := h.pool.Acquire(h.store)
+	if err != nil {
+		t.Fatalf("Acquire() error: %v", err)
+	}
+	if _, err := st.CommTG().EnqueueOutbound(commtg.OutboxItem{
+		EnvelopeID: "ack_" + env.ID,
+		ChatID:     86,
+		Text:       "ACOLYTE SYSTEM MESSAGE: working on your message.",
+	}); err != nil {
+		release()
+		t.Fatalf("seed legacy ack: %v", err)
+	}
+	release()
+
+	h.router.outbound = func(_ context.Context, _ registry.Agent, out envelope.Envelope) error {
+		st, release, err := h.pool.Acquire(h.store)
+		if err != nil {
+			return err
+		}
+		defer release()
+		_, err = st.CommTG().EnqueueOutbound(commtg.OutboxItem{
+			EnvelopeID: out.ID,
+			ChatID:     86,
+			Text:       out.Content.Text,
+		})
+		return err
+	}
+	if _, err := h.router.Reconcile(context.Background(), h.agent, env); err != nil {
+		t.Fatalf("Reconcile() error: %v", err)
+	}
+
+	st, release, err = h.pool.Acquire(h.store)
+	if err != nil {
+		t.Fatalf("Acquire() error: %v", err)
+	}
+	defer release()
+	outbox, err := st.CommTG().ListOutbox(86)
+	if err != nil {
+		t.Fatalf("ListOutbox() error: %v", err)
+	}
+	notice := stillProcessingEnvelopeID(env.ID)
+	found := false
+	for _, item := range outbox {
+		if item.EnvelopeID == notice {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("outbox = %+v, want the %q notice alongside the legacy ack", outbox, notice)
 	}
 }

@@ -766,12 +766,12 @@ func newTurnResult(sessionID, markerID string, msgs []Message) *TurnResult {
 	}
 }
 
-// assistantText concatenates the text parts of the assistant messages. Text
-// parts within one message stay joined as-is; successive messages are separated
-// by a blank line.
+// assistantText returns the text of the last assistant message that carries
+// any. A turn can span several model steps, but only the final message is the
+// reply the user sees; earlier progress messages are not delivered.
 func assistantText(msgs []Message) string {
-	var b strings.Builder
-	for _, m := range msgs {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
 		if m.Type != "assistant" {
 			continue
 		}
@@ -781,17 +781,12 @@ func assistantText(msgs []Message) string {
 				text.WriteString(part.Text)
 			}
 		}
-		if text.Len() == 0 {
+		if strings.TrimSpace(text.String()) == "" {
 			continue
 		}
-		if b.Len() > 0 {
-			// Successive assistant messages are separate paragraphs: a blank
-			// line keeps them visually distinct instead of running together.
-			b.WriteString("\n\n")
-		}
-		b.WriteString(text.String())
+		return text.String()
 	}
-	return b.String()
+	return ""
 }
 
 // assistantMessageIDs returns the IDs of assistant messages that carry text.

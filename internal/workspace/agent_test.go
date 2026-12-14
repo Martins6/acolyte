@@ -499,3 +499,18 @@ func TestValidateAgentRejectsLegacyConfig(t *testing.T) {
 		t.Fatalf("ValidateAgent() error = %v, want legacy config error", err)
 	}
 }
+
+func TestScaffoldAgentUSERDeliveryRule(t *testing.T) {
+	ws := scaffoldTest(t, AgentOptions{Name: "valet"})
+
+	raw, err := os.ReadFile(filepath.Join(ws, ".acolyte", "USER.md"))
+	if err != nil {
+		t.Fatalf("read USER.md: %v", err)
+	}
+	if !strings.Contains(string(raw), "## Response delivery") {
+		t.Errorf("USER.md = %q, want the response delivery rule", raw)
+	}
+	if !strings.Contains(string(raw), "Only your final message is delivered") {
+		t.Errorf("USER.md = %q, want the final-message rule", raw)
+	}
+}

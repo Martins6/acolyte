@@ -68,6 +68,9 @@ func (b BoardConfig) Heartbeat() bool {
 // TelegramConfig holds non-secret Telegram settings.
 type TelegramConfig struct {
 	AllowedUsers []string `json:"allowed_users"`
+	// StillProcessingAfter is the delay before a running turn gets the durable
+	// "still processing" notice. Empty means the 15m default; "off" disables it.
+	StillProcessingAfter string `json:"still_processing_after,omitempty"`
 }
 
 // ScheduleConfig controls the baked cron jobs.
@@ -166,6 +169,11 @@ func (c *Config) Validate() error {
 		}
 	}
 	c.Communication.Telegram.AllowedUsers = normalizeUsers(c.Communication.Telegram.AllowedUsers)
+	stillAfter, err := normalizeStillProcessingAfter(c.Communication.Telegram.StillProcessingAfter)
+	if err != nil {
+		return err
+	}
+	c.Communication.Telegram.StillProcessingAfter = stillAfter
 	switch c.Communication.Board.Mode {
 	case "":
 		c.Communication.Board.Mode = "disable"
@@ -187,6 +195,28 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("config: schedule.timezone is required when scheduling is enabled")
 	}
 	return nil
+}
+
+// DefaultStillProcessingAfter is the Telegram slow-turn notice delay when the
+// agent does not configure one.
+const DefaultStillProcessingAfter = "15m"
+
+// normalizeStillProcessingAfter validates the Telegram slow-turn notice delay.
+// Empty selects the default, "off" disables the notice, and anything else must
+// be a positive Go duration.
+func normalizeStillProcessingAfter(raw string) (string, error) {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	switch raw {
+	case "":
+		return DefaultStillProcessingAfter, nil
+	case "off":
+		return "off", nil
+	}
+	delay, err := time.ParseDuration(raw)
+	if err != nil || delay <= 0 {
+		return "", fmt.Errorf("config: communication.telegram.still_processing_after must be a positive duration or \"off\" (got %q)", raw)
+	}
+	return raw, nil
 }
 
 func validateMemoryLoad(memory *MemoryConfig) error {

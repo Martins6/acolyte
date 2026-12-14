@@ -24,6 +24,8 @@
 
 ## Notes
 
+- `.acolyte/USER.md` carries the user profile plus the delivery rule: only the final assistant
+  message is sent, so the complete answer belongs in the last message.
 - `projects/` is the only home for files the agent creates: one `HH-MM-DD-MM-YYYY-<title>/` folder
   per unit of work, scratch work in `projects/temp/`. The workspace root stays config-only;
   `.acolyte/WORKSPACE.md` carries the rules.
