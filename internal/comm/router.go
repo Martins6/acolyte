@@ -225,12 +225,22 @@ func (r *Router) HandleInbound(ctx context.Context, agent registry.Agent, env en
 	admitted := false
 	var noticeDone atomic.Bool
 	var noticeTimer atomic.Pointer[time.Timer]
-	defer func() {
-		noticeDone.Store(true)
-		if timer := noticeTimer.Load(); timer != nil {
-			timer.Stop()
-		}
-	}()
+	var noticeMu sync.Mutex
+	var stopNoticeOnce sync.Once
+	stopNotice := func() {
+		stopNoticeOnce.Do(func() {
+			noticeDone.Store(true)
+			if timer := noticeTimer.Load(); timer != nil {
+				timer.Stop()
+			}
+			// Wait for a notice that already started. The callback checks
+			// noticeDone under noticeMu, so once this returns no notice can
+			// be enqueued after the final reply.
+			noticeMu.Lock()
+			noticeMu.Unlock()
+		})
+	}
+	defer stopNotice()
 	cfg.OnAdmitted = func(admittedTurn opencode.Admitted) error {
 		// The callback only runs after OpenCode accepted the input, so the turn
 		// exists even if persisting the marker below fails.
@@ -245,6 +255,8 @@ func (r *Router) HandleInbound(ctx context.Context, agent registry.Agent, env en
 			return nil
 		}
 		noticeTimer.Store(time.AfterFunc(delay, func() {
+			noticeMu.Lock()
+			defer noticeMu.Unlock()
 			if noticeDone.Load() {
 				return
 			}
@@ -257,6 +269,10 @@ func (r *Router) HandleInbound(ctx context.Context, agent registry.Agent, env en
 		return nil
 	}
 	result, turnErr := r.turn.RunUserTurn(ctx, sessionID, text, cfg)
+	// Stop the slow-turn notice before routing the reply: a notice that
+	// started concurrently must be enqueued before the final reply, never
+	// after it.
+	stopNotice()
 	if result != nil && result.SessionID != "" {
 		if _, err := st.Orch().UpsertSession(env.Thread, result.SessionID, r.now()); err != nil && turnErr == nil {
 			turnErr = err

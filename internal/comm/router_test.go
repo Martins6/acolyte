@@ -407,6 +407,64 @@ func TestRouterStillProcessingWhileRunning(t *testing.T) {
 	}
 }
 
+// TestRouterNoticeInFlightPrecedesReply pins the ordering guarantee: once the
+// turn returns, the reply must not be routed while a slow-turn notice is still
+// being enqueued.
+func TestRouterNoticeInFlightPrecedesReply(t *testing.T) {
+	h := newRouterHarness(t, 4)
+	h.setStillProcessingAfter(t, "1ms")
+	env := envelope.New(envelope.DirectionIn, "telegram", envelope.TelegramThread(100),
+		envelope.Party{Kind: envelope.PartyUser, ID: "100"},
+		envelope.Party{Kind: envelope.PartyAgent, ID: "valet"},
+		envelope.Content{Type: envelope.ContentText, Text: "hello"})
+	h.seedInbound(t, env, 707)
+
+	recorder := &outboundRecorder{}
+	noticeStarted := make(chan struct{})
+	noticeRelease := make(chan struct{})
+	var once sync.Once
+	h.router.outbound = func(ctx context.Context, agent registry.Agent, out envelope.Envelope) error {
+		if out.ID == stillProcessingEnvelopeID(env.ID) {
+			once.Do(func() { close(noticeStarted) })
+			<-noticeRelease
+		}
+		return recorder.send(ctx, agent, out)
+	}
+	turn := &admittedSignalTurn{admitted: make(chan struct{}), release: make(chan struct{})}
+	h.router.turn = turn
+	done := make(chan error, 1)
+	go func() { done <- h.router.HandleInbound(context.Background(), h.agent, env) }()
+
+	select {
+	case <-turn.admitted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("turn was never admitted")
+	}
+	select {
+	case <-noticeStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("still-processing notice never started")
+	}
+
+	close(turn.release)
+	time.Sleep(50 * time.Millisecond)
+	if events := recorder.snapshot(); len(events) != 0 {
+		t.Fatalf("outbound before the notice completed = %+v, want none: the reply must wait for the in-flight notice", events)
+	}
+
+	close(noticeRelease)
+	if err := <-done; err != nil {
+		t.Fatalf("HandleInbound() error: %v", err)
+	}
+	events := recorder.snapshot()
+	if len(events) != 2 {
+		t.Fatalf("outbound events = %d, want notice then reply", len(events))
+	}
+	if events[0].ID != stillProcessingEnvelopeID(env.ID) || events[1].ID != replyEnvelopeID(env.ID) {
+		t.Fatalf("outbound order = [%s, %s], want notice then reply", events[0].ID, events[1].ID)
+	}
+}
+
 // TestRouterNoticeFailureDoesNotFailTurn keeps the notice a courtesy: if its
 // enqueue fails after the marker is durable, the running turn's reply must still
 // be collected and routed.
