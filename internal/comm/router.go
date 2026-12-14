@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"log"
 	"math"
-	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/martins6/acolyte/internal/envelope"
@@ -49,12 +49,6 @@ var resumeGraceWindow = 5 * time.Minute
 // before leaving the row for the next pass. A live turn holds this lock for its
 // whole duration, so waiting without a bound would stall replay.
 var sessionLockWait = 10 * time.Second
-
-// liveTurnTimeout bounds one live user turn. Without it a wedged OpenCode
-// stream can hold the inbound claim forever (the heartbeat keeps renewing it)
-// and recovery never sees the row. A timeout returns the error to the adapter,
-// which hands the durable marker back to reconciliation.
-var liveTurnTimeout = 10 * time.Minute
 
 // maxResumeAttempts bounds how many times recovery re-admits one message before
 // settling it with an explicit notice.
@@ -216,16 +210,27 @@ func (r *Router) HandleInbound(ctx context.Context, agent registry.Agent, env en
 		return fmt.Errorf("comm: record admission intent: %w", err)
 	}
 
-	cfg := opencode.TurnConfig{Workspace: agent.Workspace, Timeout: liveTurnTimeout}
+	// Turns are not bounded by wall-clock time. A long tool run is legitimate
+	// work, and the recovery marker plus the channel's slow-turn notice cover
+	// the "still running" case without killing it.
+	cfg := opencode.TurnConfig{Workspace: agent.Workspace}
 	cfg.OnInteraction = InteractionRecorder(agent, st)
 	if r.events != nil {
 		cfg.OnEvent = r.events(agent, st)
 	}
 	// Persist the marker the moment the input is admitted. Recovery re-collects
 	// by this pair instead of admitting the message a second time. The same
-	// hook enqueues the durable acknowledgement, so even a turn that never
-	// finishes leaves the user with a retryable outbox row instead of silence.
+	// hook arms the Telegram slow-turn notice; the notice is outbox-only, so
+	// the agent never sees it.
 	admitted := false
+	var noticeDone atomic.Bool
+	var noticeTimer atomic.Pointer[time.Timer]
+	defer func() {
+		noticeDone.Store(true)
+		if timer := noticeTimer.Load(); timer != nil {
+			timer.Stop()
+		}
+	}()
 	cfg.OnAdmitted = func(admittedTurn opencode.Admitted) error {
 		// The callback only runs after OpenCode accepted the input, so the turn
 		// exists even if persisting the marker below fails.
@@ -235,12 +240,20 @@ func (r *Router) HandleInbound(ctx context.Context, agent registry.Agent, env en
 				return err
 			}
 		}
-		if err := r.sendAck(ctx, agent, env); err != nil {
-			// The marker is already durable, so the turn is recoverable.
-			// Aborting here would throw away a running turn's reply over a
-			// best-effort status message, so log it and keep going.
-			log.Printf("comm: enqueue acknowledgment for %s: %v", env.ID, err)
+		delay := r.stillProcessingAfter(st)
+		if env.Channel != telegramChannel || delay <= 0 {
+			return nil
 		}
+		noticeTimer.Store(time.AfterFunc(delay, func() {
+			if noticeDone.Load() {
+				return
+			}
+			if err := r.sendStillProcessing(context.WithoutCancel(ctx), agent, env); err != nil {
+				// The marker is already durable, so a status message must never
+				// fail the turn.
+				log.Printf("comm: enqueue still-processing notice for %s: %v", env.ID, err)
+			}
+		}))
 		return nil
 	}
 	result, turnErr := r.turn.RunUserTurn(ctx, sessionID, text, cfg)
@@ -355,17 +368,6 @@ func (r *Router) reconcile(ctx context.Context, agent registry.Agent, env envelo
 	marker := strings.TrimSpace(item.OpenCodeMessageID)
 	sessionID := strings.TrimSpace(item.OpenCodeSessionID)
 
-	// OnAdmitted enqueues the acknowledgement, but a crash between persisting
-	// the marker and that enqueue would leave an admitted message silent.
-	// Reconcile heals that window; the stable `ack_<inbound>` identity makes
-	// this a no-op once the row exists. Only rows that reached admission get
-	// an ack.
-	if item.AdmittedAt != nil || (marker != "" && sessionID != "") {
-		if err := r.sendAck(ctx, agent, env); err != nil {
-			log.Printf("comm: heal acknowledgment for %s: %v", env.ID, err)
-		}
-	}
-
 	if marker == "" || sessionID == "" {
 		if item.AdmittedAt != nil {
 			// OpenCode accepted this input but its marker was never saved.
@@ -391,26 +393,6 @@ func (r *Router) reconcile(ctx context.Context, agent registry.Agent, env envelo
 		return ReconcileStillPending, err
 	}
 	if info.Time.InFlight() {
-		// Another producer (cron, OutboxSink) can admit a turn on the same
-		// session without using the router's thread lock. Take the session's
-		// turn lock so the ownership check and any interrupt are serialized
-		// with every admission, then re-check: the turn may have finished
-		// while we waited.
-		releaseLock, lockErr := r.lockForRecovery(ctx, sessionID)
-		if lockErr != nil {
-			log.Printf("comm: wait for session lock %s: %v", sessionID, lockErr)
-			return ReconcileStillPending, nil
-		}
-		defer releaseLock()
-		info, err = prober.GetSession(ctx, sessionID)
-		if err != nil {
-			if opencode.IsPermanentError(err) {
-				return r.settleProbeFailure(ctx, st, agent, env)
-			}
-			return ReconcileStillPending, err
-		}
-	}
-	if info.Time.InFlight() {
 		active, queued, unknown, err := r.sessionTurnState(ctx, prober, sessionID, marker)
 		if err != nil {
 			if opencode.IsPermanentError(err) {
@@ -418,46 +400,21 @@ func (r *Router) reconcile(ctx context.Context, agent registry.Agent, env envelo
 			}
 			return ReconcileStillPending, err
 		}
-		if queued || unknown {
-			// This input has not executed yet, or the bounded timeline cannot
-			// prove ownership. Never interrupt on ambiguous ownership.
-			return ReconcileStillPending, nil
-		}
-		if active {
-			if !resumeGraceElapsed(item, r.now()) {
-				// This turn still owns the session and is inside the grace
-				// window. Recovery must not interfere.
-				return ReconcileStillPending, nil
-			}
-			// The session has been busy past the grace window with this
-			// marker's turn at the head. Bounded recovery matters more than
-			// waiting forever: stop it and tell the user it did not finish.
-			stopConfirmed := true
-			if err := prober.Interrupt(ctx, sessionID); err != nil {
-				var apiErr *opencode.APIError
-				switch {
-				case errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound:
-					// The session is gone, so the turn cannot still run.
-					return r.settleProbeFailure(ctx, st, agent, env)
-				case opencode.IsPermanentError(err):
-					// A rejected interrupt does not prove the turn stopped.
-					stopConfirmed = false
-				default:
-					return ReconcileStillPending, err
+		if queued || unknown || active {
+			if (queued || active) && env.Channel == telegramChannel {
+				if delay := r.stillProcessingAfter(st); delay > 0 && turnElapsed(item, r.now()) >= delay {
+					if err := r.sendStillProcessing(ctx, agent, env); err != nil {
+						log.Printf("comm: enqueue still-processing notice for %s: %v", env.ID, err)
+					}
 				}
 			}
-			noticeText := "your message was still running after the recovery grace period, so it was interrupted and no reply was delivered. Send it again to retry."
-			if !stopConfirmed {
-				noticeText = "your message was still running after the recovery grace period, but stopping it could not be confirmed and no reply was delivered. Check whether the turn is still running before sending it again."
-			}
-			if err := r.settleNotice(ctx, st, agent, env, SystemNotice(noticeText)); err != nil {
-				return ReconcileUnrecoverable, err
-			}
-			return ReconcileUnrecoverable, nil
+			// This input has not executed yet, or it owns a session that is
+			// still running. Turns have no wall-clock deadline: recovery waits
+			// for the turn to finish instead of interrupting it.
+			return ReconcileStillPending, nil
 		}
 		// A later turn owns the session, so this marker's turn is already
-		// finished. Fall through and collect its output; never interrupt the
-		// later turn.
+		// finished. Fall through and collect its output.
 	}
 
 	result, delivered, err := prober.CollectDelivered(ctx, sessionID, marker)
@@ -658,11 +615,17 @@ func (r *Router) Recover(ctx context.Context, agent registry.Agent, env envelope
 // resumeGraceElapsed reports whether a stranded turn has waited long enough to
 // be considered dead rather than slow.
 func resumeGraceElapsed(item commtg.InboxItem, now time.Time) bool {
+	return turnElapsed(item, now) >= resumeGraceWindow
+}
+
+// turnElapsed measures from admission, falling back to receipt when admission
+// never completed.
+func turnElapsed(item commtg.InboxItem, now time.Time) time.Duration {
 	start := item.ReceivedAt
 	if item.AdmittedAt != nil {
 		start = *item.AdmittedAt
 	}
-	return now.Sub(start) >= resumeGraceWindow
+	return now.Sub(start)
 }
 
 // settleProbeFailure turns a permanent probe failure into a terminal notice.
@@ -695,33 +658,60 @@ func (r *Router) settleUnrecoverable(ctx context.Context, st *store.Store, agent
 	return r.settleNotice(ctx, st, agent, env, notice)
 }
 
-// acknowledgementText is the durable admission acknowledgement. It states only
-// that work started: the reply, an error, or a later operator notice reports
-// what actually happened.
-const acknowledgementText = "working on your message."
+const (
+	// telegramChannel scopes the slow-turn notice to the Telegram module.
+	telegramChannel = "telegram"
+	// stillProcessingSetting is the per-agent Telegram notice delay.
+	stillProcessingSetting = "telegram.still_processing_after"
+	// defaultStillProcessingAfter is used when the setting is absent.
+	defaultStillProcessingAfter = 15 * time.Minute
+	// stillProcessingText is fixed: the notice is generated by the application,
+	// never by the agent, and is delivered outbox-only.
+	stillProcessingText = "still processing your message."
+)
 
 // indeterminateNotice is used when admission was confirmed but no marker can be
 // persisted. It must not promise a safe retry while the original turn may run.
 const indeterminateNotice = "your message could not be tracked reliably, so it was not retried automatically to avoid running it twice. Check whether it is still running before sending it again."
 
-// sendAck enqueues the user-facing acknowledgement for an admitted inbound. The
-// ID is stable (`ack_<inbound>`) and the outbox is unique on it, so a repeated
-// admission (for example a recovery retry) collapses to the same row instead of
-// sending a second ack. It never uses the reply identity, so it cannot suppress
-// or replace the final reply.
-func (r *Router) sendAck(ctx context.Context, agent registry.Agent, in envelope.Envelope) error {
+// stillProcessingAfter reads the Telegram slow-turn notice delay. A missing or
+// invalid setting falls back to the default; "off" disables the notice.
+func (r *Router) stillProcessingAfter(st *store.Store) time.Duration {
+	raw, ok, err := st.CommTG().GetSetting(stillProcessingSetting)
+	if err != nil || !ok {
+		return defaultStillProcessingAfter
+	}
+	value := strings.ToLower(strings.TrimSpace(raw))
+	if value == "off" {
+		return 0
+	}
+	delay, err := time.ParseDuration(value)
+	if err != nil || delay <= 0 {
+		return defaultStillProcessingAfter
+	}
+	return delay
+}
+
+// sendStillProcessing enqueues the Telegram slow-turn notice for an admitted
+// inbound. The ID is stable (`notice_<inbound>`) and the outbox is unique on it,
+// so the live timer and recovery collapse to one row. The identity is distinct
+// from the legacy `ack_<inbound>` row, so an upgrade cannot collide with an
+// already-sent admission acknowledgement. It never writes the inbound reply
+// slot, so the agent's session never sees the notice and the final reply keeps
+// its own identity.
+func (r *Router) sendStillProcessing(ctx context.Context, agent registry.Agent, in envelope.Envelope) error {
 	if r.outbound == nil {
 		return nil
 	}
 	out := envelope.New(envelope.DirectionOut, in.Channel, in.Thread, in.To, in.From,
-		envelope.Content{Type: envelope.ContentText, Text: SystemNotice(acknowledgementText)})
-	if id := ackEnvelopeID(in.ID); id != "" {
+		envelope.Content{Type: envelope.ContentText, Text: SystemNotice(stillProcessingText)})
+	if id := stillProcessingEnvelopeID(in.ID); id != "" {
 		out.ID = id
 	}
 	out.Meta = map[string]any{
 		"agent":              agent.Name,
 		"source_envelope_id": in.ID,
-		"kind":               "ack",
+		"kind":               "still-processing",
 	}
 	if in.Meta != nil {
 		if value, ok := in.Meta["telegram_message_id"]; ok {
@@ -868,15 +858,17 @@ func replyEnvelopeID(inboundID string) string {
 	return "out_" + inboundID
 }
 
-// ackEnvelopeID returns the stable outbox identity for the admission
-// acknowledgement. It is deliberately distinct from the reply identity so an
-// ack can never occupy the slot the final reply needs.
-func ackEnvelopeID(inboundID string) string {
+// stillProcessingEnvelopeID returns the stable outbox identity for the
+// Telegram slow-turn notice. It is deliberately distinct from both the reply
+// identity and the legacy ack_<inbound> identity, so the notice can never
+// suppress the reply or collide with an acknowledgement persisted by an older
+// version.
+func stillProcessingEnvelopeID(inboundID string) string {
 	inboundID = strings.TrimSpace(inboundID)
 	if inboundID == "" {
 		return ""
 	}
-	return "ack_" + inboundID
+	return "notice_" + inboundID
 }
 
 func routerResultInputID(result *opencode.TurnResult) string {

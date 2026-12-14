@@ -895,7 +895,7 @@ func TestRunUserTurnToleratesMalformedContent(t *testing.T) {
 	}
 }
 
-func TestAssistantTextSeparatesMessagesWithBlankLine(t *testing.T) {
+func TestAssistantTextReturnsLastMessage(t *testing.T) {
 	t.Parallel()
 
 	msgs := []Message{
@@ -903,8 +903,35 @@ func TestAssistantTextSeparatesMessagesWithBlankLine(t *testing.T) {
 		{ID: "msg_user", Type: "user", Text: "ignored"},
 		{ID: "msg_2", Type: "assistant", Content: []ContentPart{{Type: "text", Text: "second"}}},
 	}
-	if got := assistantText(msgs); got != "first\n\nsecond" {
-		t.Errorf("assistantText() = %q, want %q", got, "first\n\nsecond")
+	if got := assistantText(msgs); got != "second" {
+		t.Errorf("assistantText() = %q, want %q", got, "second")
+	}
+}
+
+func TestAssistantTextSkipsTrailingToolOnlyMessage(t *testing.T) {
+	t.Parallel()
+
+	msgs := []Message{
+		{ID: "msg_1", Type: "assistant", Content: []ContentPart{{Type: "text", Text: "the answer"}}},
+		{ID: "msg_2", Type: "assistant", Content: []ContentPart{
+			{Type: "tool", Text: "calling bash"},
+			{Type: "reasoning", Text: "thinking"},
+		}},
+	}
+	if got := assistantText(msgs); got != "the answer" {
+		t.Errorf("assistantText() = %q, want %q", got, "the answer")
+	}
+}
+
+func TestAssistantTextEmptyWithoutText(t *testing.T) {
+	t.Parallel()
+
+	msgs := []Message{
+		{ID: "msg_1", Type: "assistant", Content: []ContentPart{{Type: "tool", Text: "bash"}}},
+		{ID: "msg_2", Type: "assistant", Content: []ContentPart{{Type: "text", Text: "  \n "}}},
+	}
+	if got := assistantText(msgs); got != "" {
+		t.Errorf("assistantText() = %q, want empty", got)
 	}
 }
 

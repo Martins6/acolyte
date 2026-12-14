@@ -196,6 +196,11 @@ export default tool({
 const agentUserContent = `# User Information
 
 [Critical information about the user will be filled here]
+
+## Response delivery
+
+Only your final message is delivered to the user. Earlier progress messages are not sent, so put the
+complete answer in your last message.
 `
 
 const agentHeartbeatContent = `# Heartbeat

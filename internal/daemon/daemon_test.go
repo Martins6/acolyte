@@ -269,18 +269,11 @@ func TestDaemonStartsAndRoutesInbound(t *testing.T) {
 	}
 	defer release()
 	outbox, err := st.CommTG().ListOutbox(10)
-	if err != nil || len(outbox) != 2 {
-		t.Fatalf("outbox = %+v, %v; want durable ack and reply", outbox, err)
+	if err != nil || len(outbox) != 1 {
+		t.Fatalf("outbox = %+v, %v; want the durable reply", outbox, err)
 	}
-	byID := map[string]string{}
-	for _, item := range outbox {
-		byID[item.EnvelopeID] = item.Text
-	}
-	if ack := byID["ack_"+env.ID]; !strings.HasPrefix(ack, comm.SystemNoticeMarker) {
-		t.Errorf("ack = %q, want a durable system notice", ack)
-	}
-	if reply := byID["out_"+env.ID]; reply != "reply" {
-		t.Errorf("reply = %q, want %q", reply, "reply")
+	if reply := outbox[0]; reply.EnvelopeID != "out_"+env.ID || reply.Text != "reply" {
+		t.Errorf("reply = %+v, want the collected reply", reply)
 	}
 	session, ok, err := st.Orch().GetSessionByThread(env.Thread)
 	if err != nil || !ok || session.OpenCodeSessionID != "ses_user" {

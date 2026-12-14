@@ -336,6 +336,15 @@ func applyCapabilities(st *store.Store, cfg Config, name string) ([]JobResult, e
 			}
 		}
 	}
+	if after := strings.TrimSpace(cfg.Communication.Telegram.StillProcessingAfter); after != "" {
+		if _, exists, err := st.CommTG().GetSetting("telegram.still_processing_after"); err != nil {
+			return nil, err
+		} else if !exists {
+			if err := st.CommTG().SetSetting("telegram.still_processing_after", after); err != nil {
+				return nil, err
+			}
+		}
+	}
 
 	if cfg.Communication.Board.Mode == "skill" {
 		if err := setSettingIfMissing(st.Orch(), "communication.board", mustJSON(cfg.Communication.Board)); err != nil {

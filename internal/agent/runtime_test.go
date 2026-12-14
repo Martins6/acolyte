@@ -85,7 +85,7 @@ func TestLoadConfigFreshDefaults(t *testing.T) {
 		Engine: EngineConfig{Model: "", Agent: "build"},
 		Communication: CommunicationConfig{
 			Channels: []string{"telegram"},
-			Telegram: TelegramConfig{AllowedUsers: []string{}},
+			Telegram: TelegramConfig{AllowedUsers: []string{}, StillProcessingAfter: "15m"},
 			Board:    BoardConfig{Mode: "disable"},
 		},
 	}
@@ -120,7 +120,7 @@ func TestLoadConfigFull(t *testing.T) {
 		MemoryExport: &MemoryConfig{Mode: "opencode-export"},
 		Communication: CommunicationConfig{
 			Channels: []string{"telegram"},
-			Telegram: TelegramConfig{AllowedUsers: []string{"@you"}},
+			Telegram: TelegramConfig{AllowedUsers: []string{"@you"}, StillProcessingAfter: "15m"},
 			Board:    BoardConfig{Mode: "disable"},
 		},
 		Schedule: ScheduleConfig{Timezone: "UTC", HeartbeatMinutes: 60},
@@ -1381,5 +1381,49 @@ func TestValidateOpencodeDocumentRejectsDuplicateKeys(t *testing.T) {
 	err := validateOpencodeDocument(ws, raw)
 	if err == nil || !strings.Contains(err.Error(), `duplicate top-level key "default_agent"`) {
 		t.Fatalf("validateOpencodeDocument() error = %v, want duplicate-key error", err)
+	}
+}
+
+func TestSetCommunicationStillProcessingAfter(t *testing.T) {
+	ws := createRuntimeAgent(t, `{}`)
+	st := openRuntimeStore(t, ws)
+	agent := runtimeAgent(t, "valet")
+
+	if _, err := SetConfig(st, agent, SetOptions{
+		Key: "communication.telegram.still_processing_after", Value: "30m",
+	}); err != nil {
+		t.Fatalf("SetConfig(30m) error: %v", err)
+	}
+	cfg, err := LoadConfig(st, agent)
+	if err != nil {
+		t.Fatalf("LoadConfig() error: %v", err)
+	}
+	if cfg.Communication.Telegram.StillProcessingAfter != "30m" {
+		t.Errorf("still_processing_after = %q, want 30m", cfg.Communication.Telegram.StillProcessingAfter)
+	}
+	raw, ok, err := st.CommTG().GetSetting("telegram.still_processing_after")
+	if err != nil || !ok || raw != "30m" {
+		t.Errorf("setting = %q, %v, %v; want 30m", raw, ok, err)
+	}
+
+	if _, err := SetConfig(st, agent, SetOptions{
+		Key: "communication.telegram.still_processing_after", Value: "off",
+	}); err != nil {
+		t.Fatalf("SetConfig(off) error: %v", err)
+	}
+	cfg, err = LoadConfig(st, agent)
+	if err != nil {
+		t.Fatalf("LoadConfig() error: %v", err)
+	}
+	if cfg.Communication.Telegram.StillProcessingAfter != "off" {
+		t.Errorf("still_processing_after = %q, want off", cfg.Communication.Telegram.StillProcessingAfter)
+	}
+
+	for _, bad := range []string{"0s", "-5m", "soon"} {
+		if _, err := SetConfig(st, agent, SetOptions{
+			Key: "communication.telegram.still_processing_after", Value: bad,
+		}); err == nil {
+			t.Errorf("SetConfig(%q) error = nil, want validation failure", bad)
+		}
 	}
 }

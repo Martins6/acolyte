@@ -32,6 +32,10 @@ the daemon starts one and warns about the rest.
 - Hands each Envelope to the Orchestrator's inbound sink. Only a successful admission (or an
   already-linked OpenCode message) clears the payload and marks the row processed. Failed/aborted
   admissions stay pending and are replayed on start and every 30s.
+- A turn that runs longer than `telegram.still_processing_after` (default 15m; `off` disables) gets
+  one durable `ACOLYTE SYSTEM MESSAGE: still processing your message.` outbox row. The application
+  generates it; it is never written to the OpenCode session, so the agent is unaware. Restarts heal
+  the same row through `notice_<inbound>` when the marker's turn is still active or queued.
 - Resolves `chat_id` in `comm_tg_chats` and records the last-seen time.
 - **Media:** downloads the file into `<workspace>/media/inbound/<type>/`, reusing the existing path when
   the Telegram `file_id` was seen before. If a download fails, the pending row keeps the raw update
@@ -65,10 +69,9 @@ not fail startup.
   JPEG, PNG, and WebP are accepted up to 10 MiB; captions are capped at 1024 characters. The file
   content is sniffed and must fully decode as JPEG/PNG/WebP matching its extension; decoding is
   bounded to 50 million pixels.
-- When one turn produces several assistant messages with text, they are joined with a blank line
-  (`\n\n`) before chunking.
-- Long text is split by UTF-16 units while preserving rune boundaries (Telegram's limit is 4096
-  UTF-16 units).
+- Only the last assistant message that carries text is delivered; earlier progress messages from the
+  same turn are not sent. Long text is split by UTF-16 units while preserving rune boundaries
+  (Telegram's limit is 4096 UTF-16 units).
 - Chunk progress is persisted, so a retry resumes after the last delivered chunk.
 - Transient failures back off (5s, 15s, 1m, … up to 15m) for at most 5 attempts, then the row is
   marked `failed`. Successful/failed rows clear their text; only routing/delivery metadata remains.
@@ -102,7 +105,7 @@ photo whose caption is the final reply. See [#113](https://github.com/Martins6/a
 | `comm_tg_inbox` | unique tg_update_id, chat_id, envelope_id, media_path, pending replay payload/reply, processed_at, attempts, OpenCode session/message IDs |
 | `comm_tg_outbox` | envelope_id, chat_id, text/caption (pending only), media_path, reply_to, chunk progress, attempts, delivery, tg_message_id, source message |
 | `comm_tg_media` | tg_file_id, file_path, type, chat_id, saved_at |
-| `comm_tg_settings` | non-secret channel settings (`channels`, `telegram.allowed_users`) |
+| `comm_tg_settings` | non-secret channel settings (`channels`, `telegram.allowed_users`, `telegram.still_processing_after`) |
 
 ## Testing
 
@@ -134,6 +137,8 @@ Non-secret settings live in `comm_tg_settings`, seeded by `acolyte new`:
 
 - `channels` — JSON array; defaults to `["telegram"]` when absent.
 - `telegram.allowed_users` — JSON array of numeric IDs or `@usernames`.
+- `telegram.still_processing_after` — Go duration for the slow-turn notice (default `15m`);
+  `off` disables it. Telegram-only; other modules keep their own procedures.
 
 The bot **token** is a secret resolved from four layers, highest first: `--env
 TELEGRAM_BOT_TOKEN=…` on the invocation, the process environment, `<workspace>/.env`, then
@@ -145,6 +150,7 @@ Runtime config mutation is available without re-running `acolyte new`:
 ```bash
 acolyte config valet set communication.channels '["telegram"]'
 acolyte config valet set communication.telegram.allowed_users '@alice,@bob'
+acolyte config valet set communication.telegram.still_processing_after 30m
 ```
 
 See `docs/orchestrator/config.md` for validation, `--dry-run`, and the full key list.
