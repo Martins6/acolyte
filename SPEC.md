@@ -807,7 +807,7 @@ never needs to re-prompt: the pair is enough to re-collect.
 
 **Slow Telegram turns are announced durably.** A running Telegram turn gets one deterministic
 `ACOLYTE SYSTEM MESSAGE: still processing your message.` outbox row on its own identity
-(`ack_<inbound>`) after `telegram.still_processing_after` (default 15m; `off` disables). The live turn
+(`notice_<inbound>`) after `telegram.still_processing_after` (default 15m; `off` disables). The live turn
 arms a timer when the input is admitted; reconciliation enqueues the same row after a restart when the
 probe proves this marker's turn is still active or queued. The notice is outbox-only: it never writes
 the inbound reply slot or the session, so the agent never sees it and the final reply keeps its own
@@ -973,7 +973,7 @@ notify-user`** = user-only, never agent, never session (v0 `notify`) (§10.4).
     `acolyte config <agent> get`; the `agent_status` cache and any OpenCode stats integration
     remain deferred.
 32. **Telegram inbound UX mixes durable and best-effort feedback.** A running Telegram turn gets one
-    durable `still-processing` notice (`ack_<inbound>`, outbox-backed, retried like any reply) after
+    durable `still-processing` notice (`notice_<inbound>`, outbox-backed, retried like any reply) after
     `communication.telegram.still_processing_after` (15m default); the 👀 reaction and `typing` are
     adapter-local and best-effort. The notice is application-generated and never enters the agent
     session. `setMyCommands` registers `/new`, which clears the `telegram:<chat_id>` → session mapping

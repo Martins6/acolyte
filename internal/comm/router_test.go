@@ -372,8 +372,8 @@ func TestRouterStillProcessingWhileRunning(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if notice.ID != ackEnvelopeID(env.ID) || notice.Meta["kind"] != "still-processing" {
-		t.Fatalf("notice = %+v, want identity %q with kind still-processing", notice, ackEnvelopeID(env.ID))
+	if notice.ID != stillProcessingEnvelopeID(env.ID) || notice.Meta["kind"] != "still-processing" {
+		t.Fatalf("notice = %+v, want identity %q with kind still-processing", notice, stillProcessingEnvelopeID(env.ID))
 	}
 	if !strings.HasPrefix(notice.Content.Text, SystemNoticeMarker) || !strings.Contains(notice.Content.Text, "still processing") {
 		t.Errorf("notice text = %q, want the still-processing marker", notice.Content.Text)
@@ -421,7 +421,7 @@ func TestRouterNoticeFailureDoesNotFailTurn(t *testing.T) {
 
 	recorder := &outboundRecorder{}
 	h.router.outbound = func(ctx context.Context, agent registry.Agent, out envelope.Envelope) error {
-		if out.ID == ackEnvelopeID(env.ID) {
+		if out.ID == stillProcessingEnvelopeID(env.ID) {
 			return errors.New("queue unavailable")
 		}
 		return recorder.send(ctx, agent, out)
@@ -455,7 +455,7 @@ func TestRouterStillProcessingIsIdempotent(t *testing.T) {
 		envelope.Party{Kind: envelope.PartyUser, ID: "99"},
 		envelope.Party{Kind: envelope.PartyAgent, ID: "valet"},
 		envelope.Content{Type: envelope.ContentText, Text: "hello"})
-	if ackEnvelopeID(env.ID) == replyEnvelopeID(env.ID) {
+	if stillProcessingEnvelopeID(env.ID) == replyEnvelopeID(env.ID) {
 		t.Fatal("ack and reply identities must not collide")
 	}
 
@@ -487,7 +487,7 @@ func TestRouterStillProcessingIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListOutbox() error: %v", err)
 	}
-	if len(outbox) != 1 || outbox[0].EnvelopeID != ackEnvelopeID(env.ID) {
+	if len(outbox) != 1 || outbox[0].EnvelopeID != stillProcessingEnvelopeID(env.ID) {
 		t.Fatalf("outbox = %+v, want one notice row", outbox)
 	}
 }
@@ -1436,7 +1436,7 @@ func TestReconcileStillProcessingAfterDelay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListOutbox() error: %v", err)
 	}
-	if len(outbox) != 1 || outbox[0].EnvelopeID != ackEnvelopeID(env.ID) {
+	if len(outbox) != 1 || outbox[0].EnvelopeID != stillProcessingEnvelopeID(env.ID) {
 		t.Fatalf("outbox = %+v, want exactly one notice row", outbox)
 	}
 }
@@ -2237,5 +2237,73 @@ func TestReconcileNoticeNotSentForStrandedTurn(t *testing.T) {
 	}
 	if events := h.outbound.snapshot(); len(events) != 0 {
 		t.Fatalf("outbound events = %+v, want no notice for a stranded input", events)
+	}
+}
+
+// TestReconcileNoticeUsesDistinctIdentityFromLegacyAck guarantees an upgrade
+// cannot lose the slow-turn notice: old versions persisted a sent
+// ack_<inbound> row, so the notice needs its own deterministic identity.
+func TestReconcileNoticeUsesDistinctIdentityFromLegacyAck(t *testing.T) {
+	h := newRouterHarness(t, 4)
+	h.setStillProcessingAfter(t, "20ms")
+	h.router.turn = &fakeProber{
+		session:   &opencode.SessionInfo{ID: "ses_1", Time: opencode.SessionTime{Busy: 2, Idle: 1}},
+		nextFound: true,
+	}
+	env := envelope.New(envelope.DirectionIn, "telegram", envelope.TelegramThread(86),
+		envelope.Party{Kind: envelope.PartyUser, ID: "86"},
+		envelope.Party{Kind: envelope.PartyAgent, ID: "valet"},
+		envelope.Content{Type: envelope.ContentText, Text: "hello"})
+	h.seedStranded(t, env, 407, "ses_1", "msg_in", 0, time.Now().UTC().Add(-time.Minute))
+
+	st, release, err := h.pool.Acquire(h.store)
+	if err != nil {
+		t.Fatalf("Acquire() error: %v", err)
+	}
+	if _, err := st.CommTG().EnqueueOutbound(commtg.OutboxItem{
+		EnvelopeID: "ack_" + env.ID,
+		ChatID:     86,
+		Text:       "ACOLYTE SYSTEM MESSAGE: working on your message.",
+	}); err != nil {
+		release()
+		t.Fatalf("seed legacy ack: %v", err)
+	}
+	release()
+
+	h.router.outbound = func(_ context.Context, _ registry.Agent, out envelope.Envelope) error {
+		st, release, err := h.pool.Acquire(h.store)
+		if err != nil {
+			return err
+		}
+		defer release()
+		_, err = st.CommTG().EnqueueOutbound(commtg.OutboxItem{
+			EnvelopeID: out.ID,
+			ChatID:     86,
+			Text:       out.Content.Text,
+		})
+		return err
+	}
+	if _, err := h.router.Reconcile(context.Background(), h.agent, env); err != nil {
+		t.Fatalf("Reconcile() error: %v", err)
+	}
+
+	st, release, err = h.pool.Acquire(h.store)
+	if err != nil {
+		t.Fatalf("Acquire() error: %v", err)
+	}
+	defer release()
+	outbox, err := st.CommTG().ListOutbox(86)
+	if err != nil {
+		t.Fatalf("ListOutbox() error: %v", err)
+	}
+	notice := stillProcessingEnvelopeID(env.ID)
+	found := false
+	for _, item := range outbox {
+		if item.EnvelopeID == notice {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("outbox = %+v, want the %q notice alongside the legacy ack", outbox, notice)
 	}
 }

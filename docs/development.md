@@ -90,7 +90,7 @@ Behaviour worth remembering when changing this code:
   restart recovery possible. `TestRouterPersistsMarkerBeforeTurnCompletes` guards it.
 - The 👀 reaction and typing indicator are best-effort. A Telegram turn that runs longer than
   `telegram.still_processing_after` (default 15m; `off` disables) gets one durable
-  `ACOLYTE SYSTEM MESSAGE: still processing your message.` outbox row (`ack_<inbound>`). The notice
+  `ACOLYTE SYSTEM MESSAGE: still processing your message.` outbox row (`notice_<inbound>`). The notice
   is outbox-only and never enters the agent session; the reply, an error, or a terminal notice
   reports the outcome. Reconciliation enqueues the same row after a restart when the marker's turn is
   still active or queued.

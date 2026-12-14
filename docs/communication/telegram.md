@@ -35,7 +35,7 @@ the daemon starts one and warns about the rest.
 - A turn that runs longer than `telegram.still_processing_after` (default 15m; `off` disables) gets
   one durable `ACOLYTE SYSTEM MESSAGE: still processing your message.` outbox row. The application
   generates it; it is never written to the OpenCode session, so the agent is unaware. Restarts heal
-  the same row through `ack_<inbound>` when the marker's turn is still active or queued.
+  the same row through `notice_<inbound>` when the marker's turn is still active or queued.
 - Resolves `chat_id` in `comm_tg_chats` and records the last-seen time.
 - **Media:** downloads the file into `<workspace>/media/inbound/<type>/`, reusing the existing path when
   the Telegram `file_id` was seen before. If a download fails, the pending row keeps the raw update

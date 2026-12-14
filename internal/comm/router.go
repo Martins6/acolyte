@@ -693,17 +693,19 @@ func (r *Router) stillProcessingAfter(st *store.Store) time.Duration {
 }
 
 // sendStillProcessing enqueues the Telegram slow-turn notice for an admitted
-// inbound. The ID is stable (`ack_<inbound>`) and the outbox is unique on it, so
-// the live timer and recovery collapse to one row. It never writes the inbound
-// reply slot, so the agent's session never sees the notice and the final reply
-// keeps its own identity.
+// inbound. The ID is stable (`notice_<inbound>`) and the outbox is unique on it,
+// so the live timer and recovery collapse to one row. The identity is distinct
+// from the legacy `ack_<inbound>` row, so an upgrade cannot collide with an
+// already-sent admission acknowledgement. It never writes the inbound reply
+// slot, so the agent's session never sees the notice and the final reply keeps
+// its own identity.
 func (r *Router) sendStillProcessing(ctx context.Context, agent registry.Agent, in envelope.Envelope) error {
 	if r.outbound == nil {
 		return nil
 	}
 	out := envelope.New(envelope.DirectionOut, in.Channel, in.Thread, in.To, in.From,
 		envelope.Content{Type: envelope.ContentText, Text: SystemNotice(stillProcessingText)})
-	if id := ackEnvelopeID(in.ID); id != "" {
+	if id := stillProcessingEnvelopeID(in.ID); id != "" {
 		out.ID = id
 	}
 	out.Meta = map[string]any{
@@ -856,15 +858,17 @@ func replyEnvelopeID(inboundID string) string {
 	return "out_" + inboundID
 }
 
-// ackEnvelopeID returns the stable outbox identity for the admission
-// acknowledgement. It is deliberately distinct from the reply identity so an
-// ack can never occupy the slot the final reply needs.
-func ackEnvelopeID(inboundID string) string {
+// stillProcessingEnvelopeID returns the stable outbox identity for the
+// Telegram slow-turn notice. It is deliberately distinct from both the reply
+// identity and the legacy ack_<inbound> identity, so the notice can never
+// suppress the reply or collide with an acknowledgement persisted by an older
+// version.
+func stillProcessingEnvelopeID(inboundID string) string {
 	inboundID = strings.TrimSpace(inboundID)
 	if inboundID == "" {
 		return ""
 	}
-	return "ack_" + inboundID
+	return "notice_" + inboundID
 }
 
 func routerResultInputID(result *opencode.TurnResult) string {
