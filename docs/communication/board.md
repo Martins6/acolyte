@@ -324,10 +324,10 @@ appends this opt-in block to `.acolyte/HEARTBEAT.md`:
 <!-- /acolyte:board -->
 ```
 
-This block assumes the heartbeat redesign in
-[#139](https://github.com/Martins6/acolyte/issues/139): a plain routine cron job
-that runs `HEARTBEAT.md` with normal permissions. Under the current read-only
-heartbeat the block is inert; the board inbox still works via the CLI.
+This block is ordinary `HEARTBEAT.md` content: the heartbeat routine runs the
+file with the agent's normal permissions, so the agent can check the board and
+use `acolyte notify-user` as instructed. The board inbox also works via the CLI
+outside the heartbeat.
 
 ## Difference from `inbox` and `notify-user`
 

@@ -47,10 +47,3 @@ func dreamWriterPermissions(workspace string) []opencode.PermissionRule {
 	)
 	return rules
 }
-
-// heartbeatPermissions keeps the heartbeat turn read-only. Notification
-// delivery is performed by the routine after the turn, not by a
-// model-controlled shell command.
-func heartbeatPermissions(workspace string) []opencode.PermissionRule {
-	return readOnlyPermissions(workspace)
-}

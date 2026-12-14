@@ -175,13 +175,13 @@ routine turn is headless by construction: its pending forms/permissions are pre-
 the OpenCode client, and an interaction that cannot be settled fails the run instead of blocking.
 
 > Dream and heartbeat are implemented as prompt-guided routines. Dream writes conservatively by
-> default and supports `acolyte cron --dry-run`; heartbeat replies `NOTIFY: <message>` only when
-> something is genuinely interesting, and the routine delivers it to the latest user session.
+> default and supports `acolyte cron --dry-run`; heartbeat runs `.acolyte/HEARTBEAT.md` in a fresh
+> session with the agent's normal permissions, so the file decides whether to notify the user.
 
 | Routine | Owner | Args | What it does | Doc |
 | ------- | ----- | ---- | ------------ | --- |
 | `dream` | `memory-learn` | `days:int` | Every `days` days, review the last `days` days and conservatively distill persona/skills (direct write; `--dry-run` for proposals). Both phases use a session-scoped permission ruleset: analysis is read-only, writer limited to memory paths. | [`memory-learn/simple-dreaming.md`](memory/memory-learn/simple-dreaming.md) |
-| `heartbeat` | `heartbeat` | `interval:int` | Every `interval` minutes, review `HEARTBEAT.md` + the latest non-cron session; notify the user only when something is genuinely interesting. | [`heartbeat.md`](orchestrator/heartbeat.md) |
+| `heartbeat` | `heartbeat` | `interval:int` | Every `interval` minutes, create a fresh session that runs `.acolyte/HEARTBEAT.md` with the agent's normal tools and permissions. | [`heartbeat.md`](orchestrator/heartbeat.md) |
 
 `acolyte cron routine-list` output shape (per routine):
 
@@ -230,7 +230,7 @@ docs/
     ├── daemon.md                   ← per-agent adapters, routing, inspect/attach
     ├── cron.md                     ← shared cron service (shell + headless agent jobs)
     ├── config.md                   ← `acolyte config` runtime capability updates
-    ├── heartbeat.md                ← the special always-on cron
+    ├── heartbeat.md                ← the cron routine that runs HEARTBEAT.md
     ├── autostart.md                ← running always-on (macOS/Linux)
     └── merge-policy.md             ← merge-red policy + stop-on-red trigger
 ```

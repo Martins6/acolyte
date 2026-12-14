@@ -892,8 +892,9 @@ func (s *Service) route(ctx context.Context, st *store.Store, agent registry.Age
 		switch {
 		case job.Kind == "routine":
 			// Routine output is internal by default. Routines that need to
-			// reach the user deliver through the sink themselves (heartbeat),
-			// and an explicit on_success/on_failure can still opt in.
+			// reach the user do so through their own tools (for example the
+			// heartbeat running `acolyte notify-user`), and an explicit
+			// on_success/on_failure can still opt in.
 			action = "log"
 		case success && job.Kind == "shell":
 			action = "inbox"

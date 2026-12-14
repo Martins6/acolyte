@@ -555,13 +555,13 @@ Routines run in their own cron session; they are not bound to a user session.
 
 ### 10.3 Heartbeat (the `heartbeat` routine)
 
-Runs every `schedule.heartbeat_minutes` minutes **in its own session**. It reads the latest
-**non-cron** session + the notes in **`HEARTBEAT.md`** and runs a **prompt-guided** check. The default
-prompt instructs the agent to reply `NOTIFY: <message>` only when something is genuinely
-interesting; otherwise it replies exactly `NO_ACTION`. The routine delivers the notification to the
-latest user session through the communication sink, so the turn stays read-only and the model never
-runs a shell command. The routine returns empty so cron does not double-notify. See
-`docs/orchestrator/heartbeat.md`.
+Runs every `schedule.heartbeat_minutes` minutes. Each fire creates a **fresh session** in the
+agent's workspace, reads **`.acolyte/HEARTBEAT.md`** (a regular file; symlinks are rejected), and
+runs a minimal prompt that identifies the agent and instructs it to execute the file. The turn uses
+the agent's **normal permissions and tools**. The routine does not digest the latest user session,
+does not parse a reply, and does not deliver anything: the agent reaches the user with
+`acolyte notify-user` (or another normal tool) as the file instructs. The routine returns empty so
+cron does not double-notify. See `docs/orchestrator/heartbeat.md`.
 
 ### 10.4 Message primitives
 
@@ -659,10 +659,10 @@ authentication: `--as` is attribution only.
   surrounding content, and a locally edited managed skill is never overwritten or deleted (the
   operation fails instead). On adoption the stored mode wins over the requested one, so artifacts
   and the setting stay consistent. `disable` is unaware only: invites and pings still work.
-- **Heartbeat:** the block assumes [#139](https://github.com/Martins6/acolyte/issues/139) (a plain
-  routine cron job that runs `HEARTBEAT.md` with normal permissions). Under the current read-only
-  heartbeat it is inert; the board inbox remains available via the CLI. The board feature makes no
-  changes to `internal/routine/heartbeat.go`, the cron service, or `routine.Env`.
+- **Heartbeat:** `args.heartbeat` appends the `.acolyte/HEARTBEAT.md` block, which the heartbeat
+  routine runs like any other instruction in that file, with the agent's normal permissions. The
+  board feature makes no changes to `internal/routine/heartbeat.go`, the cron service, or
+  `routine.Env`.
 
 ---
 
@@ -927,8 +927,9 @@ than re-running it.
     `communication`, `schedule`, `engine`; full key reference in `docs/README.md`.
 16. **`simple-dreaming`** = headless cron job, every `days` days over the last `days` days;
     conservative (write only when super extra clear) + super-compact (§6.3).
-17. **Heartbeat** = the `heartbeat` routine (a `routine`-kind cron job) in its own session; errs
-    toward silence; surfaces to the user on the latest session (§10.3).
+17. **Heartbeat** = the `heartbeat` routine (a `routine`-kind cron job); each fire runs
+    `HEARTBEAT.md` in a fresh session with the agent's normal permissions; errs toward silence;
+    notifications are agent-driven (§10.3).
 18. **Cron job model** = `owner` × `kind`; kinds **`prompt` | `shell` | `routine`** (renamed from
     `agent`); shell jobs use **`$SHELL`** (not `sh`) (§10.1).
 19. **Routines** = named headless behaviors registered by modules with arg schemas; listed via
@@ -949,10 +950,10 @@ notify-user`** = user-only, never agent, never session (v0 `notify`) (§10.4).
     `acolyte cron --dry-run` make the run proposal-only. Both model phases use a session-scoped
     OpenCode permission ruleset (analysis read-only; writer limited to the memory allowlist), and
     every run records `mem_dreams` with the changed paths (§6.3).
-26. **Heartbeat delivery** is routine-owned: the model replies `NOTIFY: <message>` when genuinely
-    interesting (otherwise `NO_ACTION`), and the routine delivers it to the latest non-cron session
-    through the communication sink. The turn is read-only and the routine returns empty so cron does
-    not double-notify (§10.3).
+26. **Heartbeat is a plain cron routine**: a fresh session per fire runs `.acolyte/HEARTBEAT.md`
+    with the agent's normal permissions. There is no `NOTIFY:` parsing and no routine-side
+    delivery; the agent uses `acolyte notify-user` itself, and the routine returns empty so cron
+    does not double-notify (§10.3).
 27. **The OpenCode V2 contract is pinned** to `2.2.7`: the release's `/openapi.json` is vendored
     under `internal/opencode/contract/`, guarded by a hash + path/schema contract test, and CI
     installs the same version (§5.1, `docs/opencode/v2-contract.md`).
