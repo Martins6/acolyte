@@ -1699,7 +1699,7 @@ func TestReconcileClassifiesIdleTurn(t *testing.T) {
 				t.Fatalf("outbound events = %+v, want one system notice", h.outbound.events)
 			}
 			if !strings.HasPrefix(h.outbound.events[0].Content.Text, SystemNoticeMarker) {
-				t.Errorf("notice = %q, want the %q marker", h.outbound.events[1].Content.Text, SystemNoticeMarker)
+				t.Errorf("notice = %q, want the %q marker", h.outbound.events[0].Content.Text, SystemNoticeMarker)
 			}
 			st, release, err := h.pool.Acquire(h.store)
 			if err != nil {
