@@ -422,6 +422,27 @@ func (s *Store) SetCronJobPending(id, sessionID, markerID, kind string, at time.
 	return nil
 }
 
+// SetCronJobPendingIf records a new pending state only when the job's current
+// pending marker still equals expectedMarker. It is the compare-and-set
+// transition used to advance a run's generation without clobbering a newer
+// run that already took ownership.
+func (s *Store) SetCronJobPendingIf(id, expectedMarker, sessionID, markerID, kind string, at time.Time) (bool, error) {
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	result, err := s.db.Exec(`UPDATE orch_cron_jobs
+		SET pending_session_id = ?, pending_marker_id = ?, pending_kind = ?, pending_started_at = ?
+		WHERE id = ? AND pending_marker_id = ?`, sessionID, markerID, kind, at, id, expectedMarker)
+	if err != nil {
+		return false, fmt.Errorf("orch: compare-and-set pending turn for job %q: %w", id, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("orch: compare-and-set pending turn for job %q: %w", id, err)
+	}
+	return affected > 0, nil
+}
+
 // ClearCronJobPending marks the job's admitted turn as collected.
 func (s *Store) ClearCronJobPending(id string) error {
 	_, err := s.db.Exec(`UPDATE orch_cron_jobs

@@ -514,6 +514,117 @@ func TestRoutineRunReservationReleasesOnPreAdmissionFailure(t *testing.T) {
 	}
 }
 
+type stealingAdmissionRoutine struct{}
+
+func (stealingAdmissionRoutine) Name() string            { return "steal-admission" }
+func (stealingAdmissionRoutine) Owner() string           { return "test" }
+func (stealingAdmissionRoutine) Description() string     { return "test lost reservation" }
+func (stealingAdmissionRoutine) Args() []routine.ArgSpec { return nil }
+func (stealingAdmissionRoutine) Run(_ context.Context, env routine.Env, _ map[string]any) (string, error) {
+	job, err := env.Store.Orch().GetCronJobByTitle("steal-admission")
+	if err != nil {
+		return "", err
+	}
+	// Another scheduler recovered the aged reservation and a newer fire
+	// reserved its own generation while this run was pre-admission.
+	if err := env.Store.Orch().SetCronJobPending(job.ID, "ses_newer", "msg_newer", "routine", env.Clock()); err != nil {
+		return "", err
+	}
+	if _, err := env.Store.Orch().UpsertSession(env.Thread, "ses_newer", env.Clock()); err != nil {
+		return "", err
+	}
+	if err := env.OnAdmitted(opencode.Admitted{SessionID: "ses_stale", InputID: "msg_stale"}); err == nil {
+		return "", errors.New("stale admission overwrote the newer generation")
+	}
+	return "", nil
+}
+
+// TestRoutineAbortsStaleAdmission ensures a run that lost its reserved
+// generation aborts admission and leaves the newer pending state untouched.
+func TestRoutineAbortsStaleAdmission(t *testing.T) {
+	reg, ws, now := setupCron(t)
+	addJob(t, ws, orch.CronJob{
+		Title: "steal-admission", Kind: "routine", Spec: "@every 1h", Routine: "steal-admission",
+		Enabled: true, CreatedAt: now, Meta: "{}",
+	})
+	routines := routine.NewRegistry()
+	if err := routines.Register(stealingAdmissionRoutine{}); err != nil {
+		t.Fatalf("Register() error: %v", err)
+	}
+	svc := startTestService(t, reg, routines, &fakeSink{}, &fakeTurn{}, "", now)
+	defer svc.Stop()
+	pair := servicePair(t, svc, "valet")
+	job, err := pair.store.Orch().GetCronJobByTitle("steal-admission")
+	if err != nil {
+		t.Fatalf("GetCronJobByTitle() error: %v", err)
+	}
+	if _, err := pair.store.Orch().UpsertSession("cron:"+job.ID, "ses_initial", now); err != nil {
+		t.Fatalf("UpsertSession() error: %v", err)
+	}
+
+	svc.execute(context.Background(), pair, job)
+
+	pending, ok, err := pair.store.Orch().CronJobPending(job.ID)
+	if err != nil || !ok || pending.MarkerID != "msg_newer" || pending.SessionID != "ses_newer" {
+		t.Errorf("pending = %+v, ok = %v, err = %v; want newer generation intact", pending, ok, err)
+	}
+	session, ok, err := pair.store.Orch().GetSessionByThread("cron:" + job.ID)
+	if err != nil || !ok || session.OpenCodeSessionID != "ses_newer" {
+		t.Errorf("thread session = %+v, ok = %v, err = %v; want newer ses_newer", session, ok, err)
+	}
+}
+
+type stealingCollectionRoutine struct{}
+
+func (stealingCollectionRoutine) Name() string            { return "steal-collection" }
+func (stealingCollectionRoutine) Owner() string           { return "test" }
+func (stealingCollectionRoutine) Description() string     { return "test lost post-collection ownership" }
+func (stealingCollectionRoutine) Args() []routine.ArgSpec { return nil }
+func (stealingCollectionRoutine) Run(_ context.Context, env routine.Env, _ map[string]any) (string, error) {
+	job, err := env.Store.Orch().GetCronJobByTitle("steal-collection")
+	if err != nil {
+		return "", err
+	}
+	if err := env.OnAdmitted(opencode.Admitted{SessionID: "ses_live", InputID: "msg_live"}); err != nil {
+		return "", err
+	}
+	if err := env.Store.Orch().SetCronJobPending(job.ID, "ses_newer", "msg_newer", "routine", env.Clock()); err != nil {
+		return "", err
+	}
+	if err := env.OnCollected(&opencode.TurnResult{SessionID: "ses_live", InputID: "msg_live"}); err == nil {
+		return "", errors.New("stale collection overwrote the newer generation")
+	}
+	return "", nil
+}
+
+// TestRoutineAbortsStaleCollection ensures the post-collection transition is
+// compare-and-set and cannot overwrite a newer pending generation.
+func TestRoutineAbortsStaleCollection(t *testing.T) {
+	reg, ws, now := setupCron(t)
+	addJob(t, ws, orch.CronJob{
+		Title: "steal-collection", Kind: "routine", Spec: "@every 1h", Routine: "steal-collection",
+		Enabled: true, CreatedAt: now, Meta: "{}",
+	})
+	routines := routine.NewRegistry()
+	if err := routines.Register(stealingCollectionRoutine{}); err != nil {
+		t.Fatalf("Register() error: %v", err)
+	}
+	svc := startTestService(t, reg, routines, &fakeSink{}, &fakeTurn{}, "", now)
+	defer svc.Stop()
+	pair := servicePair(t, svc, "valet")
+	job, err := pair.store.Orch().GetCronJobByTitle("steal-collection")
+	if err != nil {
+		t.Fatalf("GetCronJobByTitle() error: %v", err)
+	}
+
+	svc.execute(context.Background(), pair, job)
+
+	pending, ok, err := pair.store.Orch().CronJobPending(job.ID)
+	if err != nil || !ok || pending.MarkerID != "msg_newer" || pending.SessionID != "ses_newer" {
+		t.Errorf("pending = %+v, ok = %v, err = %v; want newer generation intact", pending, ok, err)
+	}
+}
+
 // TestInboxRouteRecoversAdmittedTurn ensures a route whose synthetic input was
 // already admitted is collected instead of re-admitted.
 func TestInboxRouteRecoversAdmittedTurn(t *testing.T) {

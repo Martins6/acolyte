@@ -65,11 +65,20 @@ func (s *Service) runRoutine(ctx context.Context, agent registry.Agent, st *stor
 
 	// Reserve a generation before the routine creates or maps a fresh session,
 	// so every mapping write made by this run is fenced on a generation it owns.
+	// The compare-and-set also keeps two schedulers from reserving at once.
 	reservation := cronPendingToken()
-	if err := st.Orch().SetCronJobPending(job.ID, "", reservation, "routine-run", s.now()); err != nil {
+	reserved, err := st.Orch().SetCronJobPendingIf(job.ID, "", "", reservation, "routine-run", s.now())
+	if err != nil {
 		return "", "", false, false, "", err
 	}
+	if !reserved {
+		s.logJob(st, job, "info", "deferring routine run: pending state was reserved concurrently")
+		return "", sessionID, false, false, "", nil
+	}
 
+	// ownedGeneration is the pending marker this run currently owns. Each
+	// transition advances it only if the database still holds the old value.
+	ownedGeneration := reservation
 	admitted := false
 	pendingGeneration := ""
 	env := routine.Env{
@@ -81,24 +90,42 @@ func (s *Service) runRoutine(ctx context.Context, agent registry.Agent, st *stor
 		Now:       s.now,
 		Store:     st,
 		PersistSession: func(sessionID string) error {
-			_, err := st.Orch().UpsertCronSessionIfPending(job.ID, reservation, thread, sessionID, s.now())
+			_, err := st.Orch().UpsertCronSessionIfPending(job.ID, ownedGeneration, thread, sessionID, s.now())
 			return err
 		},
 		OnAdmitted: func(admittedTurn opencode.Admitted) error {
-			// The callback means OpenCode accepted the input even if the marker
-			// write below fails, so the run is never misclassified as
-			// pre-admission.
-			admitted = true
-			if err := persistAdmittedPending(st, job.ID, admittedTurn.SessionID, admittedTurn.InputID, "routine", s.now()); err != nil {
-				_ = st.Orch().SetCronJobPending(job.ID, "", cronPendingToken(), "indeterminate", s.now())
+			updated, err := persistAdmittedPendingIf(st, job.ID, ownedGeneration, admittedTurn.SessionID, admittedTurn.InputID, "routine", s.now())
+			if err != nil {
+				// A transient write failure may leave an indeterminate state,
+				// but only if this run still owns the generation.
+				token := cronPendingToken()
+				marked, markErr := st.Orch().SetCronJobPendingIf(job.ID, ownedGeneration, "", token, "indeterminate", s.now())
+				if markErr == nil && marked {
+					ownedGeneration = token
+					admitted = true
+				}
 				return err
 			}
+			if !updated {
+				// Another run or recovery took ownership; abort without
+				// overwriting its pending state.
+				return fmt.Errorf("cron: routine %s lost pending generation before admission", job.Title)
+			}
+			ownedGeneration = admittedTurn.InputID
 			pendingGeneration = admittedTurn.InputID
+			// The callback means OpenCode accepted the input even if the
+			// mapping write below fails, so the run is never misclassified
+			// as pre-admission.
+			admitted = true
 			// Re-assert the fresh session under our admitted generation so a
 			// recovery pass that won the pre-admission window cannot leave the
 			// mapping on the older session.
-			if _, err := st.Orch().UpsertCronSessionIfPending(job.ID, admittedTurn.InputID, thread, admittedTurn.SessionID, s.now()); err != nil {
+			mapped, err := st.Orch().UpsertCronSessionIfPending(job.ID, admittedTurn.InputID, thread, admittedTurn.SessionID, s.now())
+			if err != nil {
 				return err
+			}
+			if !mapped {
+				return fmt.Errorf("cron: routine %s lost admitted generation before persisting session mapping", job.Title)
 			}
 			return nil
 		},
@@ -108,9 +135,14 @@ func (s *Service) runRoutine(ctx context.Context, agent registry.Agent, st *stor
 			// work (audit, writer turn, delivery) and must be settled by
 			// recovery if the process stops before it finishes.
 			token := cronPendingToken()
-			if err := st.Orch().SetCronJobPending(job.ID, "", token, "routine-run", s.now()); err != nil {
+			updated, err := st.Orch().SetCronJobPendingIf(job.ID, ownedGeneration, "", token, "routine-run", s.now())
+			if err != nil {
 				return err
 			}
+			if !updated {
+				return fmt.Errorf("cron: routine %s lost pending generation before collection", job.Title)
+			}
+			ownedGeneration = token
 			pendingGeneration = token
 			return nil
 		},

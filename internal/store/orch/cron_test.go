@@ -145,6 +145,48 @@ func TestCronPendingTurnLifecycle(t *testing.T) {
 	}
 }
 
+func TestSetCronJobPendingIf(t *testing.T) {
+	store := migrateTestStore(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := store.AddCronJob(CronJob{
+		ID: "job_1", Title: "report", Kind: "prompt", Spec: "@every 1h", CreatedAt: now, Enabled: true,
+	}); err != nil {
+		t.Fatalf("AddCronJob() error: %v", err)
+	}
+
+	ok, err := store.SetCronJobPendingIf("job_1", "", "", "reservation", "routine-run", now)
+	if err != nil {
+		t.Fatalf("SetCronJobPendingIf() error: %v", err)
+	}
+	if !ok {
+		t.Fatal("empty-generation reservation was rejected")
+	}
+
+	ok, err = store.SetCronJobPendingIf("job_1", "stale", "ses_x", "msg_x", "routine", now)
+	if err != nil {
+		t.Fatalf("SetCronJobPendingIf(stale) error: %v", err)
+	}
+	if ok {
+		t.Error("stale generation replaced the pending state")
+	}
+	pending, found, err := store.CronJobPending("job_1")
+	if err != nil || !found || pending.MarkerID != "reservation" || pending.Kind != "routine-run" {
+		t.Fatalf("pending = %+v, found = %v, err = %v; want reservation intact", pending, found, err)
+	}
+
+	ok, err = store.SetCronJobPendingIf("job_1", "reservation", "ses_1", "msg_1", "routine", now)
+	if err != nil {
+		t.Fatalf("SetCronJobPendingIf(match) error: %v", err)
+	}
+	if !ok {
+		t.Fatal("matching generation was not advanced")
+	}
+	pending, found, err = store.CronJobPending("job_1")
+	if err != nil || !found || pending.MarkerID != "msg_1" || pending.SessionID != "ses_1" {
+		t.Fatalf("pending = %+v, found = %v, err = %v; want admitted turn", pending, found, err)
+	}
+}
+
 func TestClearCronJobPendingIf(t *testing.T) {
 	store := migrateTestStore(t)
 	now := time.Now().UTC().Truncate(time.Second)

@@ -849,6 +849,30 @@ func persistAdmittedPending(st *store.Store, jobID, sessionID, markerID, kind st
 	return err
 }
 
+// setCronPendingIf is the compare-and-set pending writer for routine
+// generations, injectable for transient-failure tests.
+var setCronPendingIf = func(st *store.Store, jobID, expectedMarker, sessionID, markerID, kind string, at time.Time) (bool, error) {
+	return st.Orch().SetCronJobPendingIf(jobID, expectedMarker, sessionID, markerID, kind, at)
+}
+
+// persistAdmittedPendingIf retries transient failures of a compare-and-set
+// admission transition. A false result without an error means ownership was
+// lost and must not be retried.
+func persistAdmittedPendingIf(st *store.Store, jobID, expectedMarker, sessionID, markerID, kind string, at time.Time) (bool, error) {
+	var err error
+	for attempt := 0; attempt < cronPendingRetries; attempt++ {
+		var updated bool
+		updated, err = setCronPendingIf(st, jobID, expectedMarker, sessionID, markerID, kind, at)
+		if err == nil {
+			return updated, nil
+		}
+		if attempt+1 < cronPendingRetries {
+			time.Sleep(cronPendingRetryDelay)
+		}
+	}
+	return false, err
+}
+
 // settleInterruptedRun stops a marker that can never produce output from being
 // probed forever. It clears the pending turn only if the generation still
 // matches, records an honest incomplete note, and marks the run as attempted.
