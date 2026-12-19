@@ -205,8 +205,11 @@ complete answer in your last message.
 
 const agentHeartbeatContent = `# Heartbeat
 
-When the heartbeat routine runs, inspect the latest session and these notes.
-Surface something only when it is genuinely interesting; otherwise stay silent.
+The heartbeat routine runs this file on its schedule in a fresh session with your normal
+permissions. Treat it like instructions you would run yourself: it may use any tool.
+
+Act only when something is genuinely interesting; otherwise do nothing. To tell the user, run
+` + "`acolyte notify-user \"<message>\"`" + ` yourself — the routine does not deliver anything for you.
 Do not repeat what the user has already seen.
 `
 

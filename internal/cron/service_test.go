@@ -1489,6 +1489,144 @@ func TestRecoverPendingTurnsReportsInterruptedRoutineHonestly(t *testing.T) {
 	}
 }
 
+func TestRecoverPendingTurnsRecordsRoutineSession(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+	}{
+		{name: "with output", text: "analysis text"},
+		{name: "without output", text: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg, ws, now := setupCron(t)
+			addJob(t, ws, orch.CronJob{
+				Title: "dream", Kind: "routine", Spec: "@every 72h", Routine: "dream",
+				Enabled: true, CreatedAt: now, Meta: "{}",
+			})
+
+			st, err := store.Open(ws)
+			if err != nil {
+				t.Fatalf("open store: %v", err)
+			}
+			job, err := st.Orch().GetCronJobByTitle("dream")
+			if err != nil {
+				t.Fatalf("GetCronJobByTitle() error: %v", err)
+			}
+			if _, err := st.Orch().UpsertSession("cron:"+job.ID, "ses_old", now); err != nil {
+				t.Fatalf("UpsertSession() error: %v", err)
+			}
+			if err := st.Orch().SetCronJobPending(job.ID, "ses_new", "msg_new", "routine", now.Add(-time.Hour)); err != nil {
+				t.Fatalf("SetCronJobPending() error: %v", err)
+			}
+			if err := st.Close(); err != nil {
+				t.Fatalf("close store: %v", err)
+			}
+
+			turn := &collectingTurn{delivered: true, text: tc.text}
+			svc := startTestService(t, reg, routine.Default(), &fakeSink{}, turn, "", now)
+			defer svc.Stop()
+			pair := servicePair(t, svc, "valet")
+
+			svc.recoverPendingTurns(context.Background(), pair)
+
+			session, ok, err := pair.store.Orch().GetSessionByThread("cron:" + job.ID)
+			if err != nil || !ok || session.OpenCodeSessionID != "ses_new" {
+				t.Errorf("thread session = %+v, %v, %v; want ses_new", session, ok, err)
+			}
+			turns, err := pair.store.Orch().PendingCronTurns(now, 10)
+			if err != nil {
+				t.Fatalf("PendingCronTurns() error: %v", err)
+			}
+			if len(turns) != 0 {
+				t.Errorf("pending turns = %+v, want cleared", turns)
+			}
+		})
+	}
+}
+
+// replacingRoutineCollector replaces the pending generation and its thread
+// mapping during collection, simulating the next routine run starting.
+type replacingRoutineCollector struct {
+	orch    *orch.Store
+	jobID   string
+	thread  string
+	updated bool
+}
+
+func (c *replacingRoutineCollector) RunSyntheticTurn(context.Context, string, opencode.SyntheticEvent, opencode.TurnConfig) (*opencode.TurnResult, error) {
+	return nil, errors.New("replacingRoutineCollector does not run turns")
+}
+
+func (c *replacingRoutineCollector) GetSession(context.Context, string) (*opencode.SessionInfo, error) {
+	return &opencode.SessionInfo{ID: "ses_old"}, nil
+}
+
+func (c *replacingRoutineCollector) CollectDelivered(_ context.Context, sessionID, markerID string) (*opencode.TurnResult, bool, error) {
+	if !c.updated {
+		c.updated = true
+		now := time.Now().UTC()
+		if _, err := c.orch.UpsertSession(c.thread, "ses_new", now); err != nil {
+			return nil, false, err
+		}
+		if err := c.orch.SetCronJobPending(c.jobID, "ses_new", "msg_new", "routine", now); err != nil {
+			return nil, false, err
+		}
+	}
+	return &opencode.TurnResult{SessionID: sessionID, InputID: markerID, ResponseText: "old routine output"}, true, nil
+}
+
+func (c *replacingRoutineCollector) InboxPending(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
+func TestRecoverPendingTurnsPreservesNewerRoutineMapping(t *testing.T) {
+	reg, ws, now := setupCron(t)
+	addJob(t, ws, orch.CronJob{
+		Title: "dream", Kind: "routine", Spec: "@every 72h", Routine: "dream",
+		Enabled: true, CreatedAt: now, Meta: "{}",
+	})
+	st, err := store.Open(ws)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	job, err := st.Orch().GetCronJobByTitle("dream")
+	if err != nil {
+		t.Fatalf("GetCronJobByTitle() error: %v", err)
+	}
+	thread := "cron:" + job.ID
+	if _, err := st.Orch().UpsertSession(thread, "ses_initial", now); err != nil {
+		t.Fatalf("UpsertSession() error: %v", err)
+	}
+	if err := st.Orch().SetCronJobPending(job.ID, "ses_old", "msg_old", "routine", now.Add(-time.Hour)); err != nil {
+		t.Fatalf("SetCronJobPending() error: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	svc := startTestService(t, reg, routine.Default(), &fakeSink{}, &fakeTurn{}, "", now)
+	defer svc.Stop()
+	pair := servicePair(t, svc, "valet")
+	svc.turn = &replacingRoutineCollector{orch: pair.store.Orch(), jobID: job.ID, thread: thread}
+
+	svc.recoverPendingTurns(context.Background(), pair)
+
+	session, ok, err := pair.store.Orch().GetSessionByThread(thread)
+	if err != nil || !ok || session.OpenCodeSessionID != "ses_new" {
+		t.Errorf("thread session = %+v, %v, %v; want newer ses_new mapping", session, ok, err)
+	}
+	pending, ok, err := pair.store.Orch().CronJobPending(job.ID)
+	if err != nil {
+		t.Fatalf("CronJobPending() error: %v", err)
+	}
+	if !ok || pending.MarkerID != "msg_new" || pending.SessionID != "ses_new" {
+		t.Errorf("pending = %+v, ok = %v; want newer generation intact", pending, ok)
+	}
+	if storeLogContains(t, pair.store, "recovered turn output from an interrupted routine run") {
+		t.Errorf("logs = %v, stale pass reported the old routine output", storeLogMessages(t, pair.store))
+	}
+}
+
 func TestRecoverPendingTurnsLeavesInFlightRunAlone(t *testing.T) {
 	reg, ws, now := setupCron(t)
 	addJob(t, ws, orch.CronJob{

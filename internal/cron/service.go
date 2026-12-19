@@ -619,6 +619,18 @@ func (s *Service) recoverPendingTurns(ctx context.Context, pair *agentStore) {
 			releaseLock()
 			continue
 		}
+		if pending.Kind == "routine" && result != nil && result.SessionID != "" {
+			updated, err := pair.store.Orch().UpsertCronSessionIfPending(job.ID, pending.MarkerID, cronThread(job), result.SessionID, s.now())
+			if err != nil {
+				releaseLock()
+				log.Printf("cron: persist recovered session for %s: %v", job.Title, err)
+				continue
+			}
+			if !updated {
+				releaseLock()
+				continue
+			}
+		}
 		if result == nil || strings.TrimSpace(result.ResponseText) == "" {
 			// The marker was delivered but the turn produced no text: there is
 			// nothing to route, so settle it as incomplete instead of logging
@@ -892,8 +904,9 @@ func (s *Service) route(ctx context.Context, st *store.Store, agent registry.Age
 		switch {
 		case job.Kind == "routine":
 			// Routine output is internal by default. Routines that need to
-			// reach the user deliver through the sink themselves (heartbeat),
-			// and an explicit on_success/on_failure can still opt in.
+			// reach the user do so through their own tools (for example the
+			// heartbeat running `acolyte notify-user`), and an explicit
+			// on_success/on_failure can still opt in.
 			action = "log"
 		case success && job.Kind == "shell":
 			action = "inbox"
