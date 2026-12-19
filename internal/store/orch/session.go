@@ -180,6 +180,52 @@ func (s *Store) UpsertSession(thread, opencodeSessionID string, at time.Time) (S
 	return session, nil
 }
 
+// UpsertCronSessionIfPending maps thread to opencodeSessionID only while the
+// cron job's pending marker still equals generation. It reports whether the
+// mapping was written, so stale recovery cannot overwrite a newer run's session.
+func (s *Store) UpsertCronSessionIfPending(jobID, generation, thread, opencodeSessionID string, at time.Time) (bool, error) {
+	jobID = strings.TrimSpace(jobID)
+	generation = strings.TrimSpace(generation)
+	thread = strings.TrimSpace(thread)
+	opencodeSessionID = strings.TrimSpace(opencodeSessionID)
+	if jobID == "" {
+		return false, fmt.Errorf("orch: cron job id is required")
+	}
+	if generation == "" {
+		return false, fmt.Errorf("orch: cron pending generation is required")
+	}
+	if thread == "" {
+		return false, fmt.Errorf("orch: session thread is required")
+	}
+	if opencodeSessionID == "" {
+		return false, fmt.Errorf("orch: opencode session id is required")
+	}
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+
+	id := newID()
+	result, err := s.db.Exec(`INSERT INTO orch_sessions
+		(id, thread, opencode_session_id, created_at, last_active_at)
+		SELECT ?, ?, ?, ?, ?
+		WHERE EXISTS (
+			SELECT 1 FROM orch_cron_jobs WHERE id = ? AND pending_marker_id = ?
+		)
+		ON CONFLICT(thread) DO UPDATE SET
+			opencode_session_id = excluded.opencode_session_id,
+			last_active_at = excluded.last_active_at`,
+		id, thread, opencodeSessionID, at, at, jobID, generation,
+	)
+	if err != nil {
+		return false, fmt.Errorf("orch: conditional session upsert %q: %w", thread, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("orch: conditional session upsert %q: %w", thread, err)
+	}
+	return affected > 0, nil
+}
+
 // DeleteSession removes the thread mapping. It reports whether a mapping existed.
 func (s *Store) DeleteSession(thread string) (bool, error) {
 	thread = strings.TrimSpace(thread)
