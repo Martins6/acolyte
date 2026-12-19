@@ -3,7 +3,6 @@ package cron
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -31,7 +30,9 @@ func routineRunActive(ctx context.Context, jobID string) bool {
 	defer cancel()
 	held, err := lock.AcquireSession(lockCtx, routineRunLockID(jobID))
 	if err != nil {
-		return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+		// Any failure (lock held, path error, OS error) is unknown ownership;
+		// defer settlement rather than risk discarding an active run's state.
+		return true
 	}
 	_ = held.Release()
 	return false

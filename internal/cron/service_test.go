@@ -1768,6 +1768,17 @@ func TestRecoverPendingTurnsSkipsLiveRoutineReservation(t *testing.T) {
 	}
 }
 
+func TestRoutineRunActiveTreatsLockErrorsAsActive(t *testing.T) {
+	blocked := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocked, []byte("x"), 0600); err != nil {
+		t.Fatalf("write blocker: %v", err)
+	}
+	t.Setenv(paths.HomeEnv, blocked)
+	if !routineRunActive(context.Background(), "job_1") {
+		t.Error("routineRunActive() = false on lock error, want true to defer settlement")
+	}
+}
+
 // TestRecoverPendingTurnsConcurrentPassesRouteOnce ensures the session lock plus
 // marker revalidation makes recovery idempotent under concurrent passes.
 func TestRecoverPendingTurnsConcurrentPassesRouteOnce(t *testing.T) {
