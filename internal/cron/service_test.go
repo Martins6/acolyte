@@ -628,6 +628,62 @@ func TestRoutineAbortsStaleCollection(t *testing.T) {
 	}
 }
 
+type markerFailureRoutine struct{}
+
+func (markerFailureRoutine) Name() string            { return "marker-failure" }
+func (markerFailureRoutine) Owner() string           { return "test" }
+func (markerFailureRoutine) Description() string     { return "test failed admission marker" }
+func (markerFailureRoutine) Args() []routine.ArgSpec { return nil }
+func (markerFailureRoutine) Run(_ context.Context, env routine.Env, _ map[string]any) (string, error) {
+	if err := env.OnAdmitted(opencode.Admitted{SessionID: "ses_live", InputID: "msg_live"}); err == nil {
+		return "", errors.New("OnAdmitted succeeded despite every marker write failing")
+	}
+	return "", errors.New("turn failed after admission")
+}
+
+// TestRoutineRetainsReservationWhenAdmissionMarkerWritesFail ensures a turn
+// accepted by OpenCode is not left untracked and its reservation is not
+// cleared when both the admitted and indeterminate marker writes fail.
+func TestRoutineRetainsReservationWhenAdmissionMarkerWritesFail(t *testing.T) {
+	oldSetIf := setCronPendingIf
+	oldRetries := cronPendingRetries
+	oldDelay := cronPendingRetryDelay
+	t.Cleanup(func() {
+		setCronPendingIf = oldSetIf
+		cronPendingRetries = oldRetries
+		cronPendingRetryDelay = oldDelay
+	})
+	setCronPendingIf = func(*store.Store, string, string, string, string, string, time.Time) (bool, error) {
+		return false, errors.New("database busy")
+	}
+	cronPendingRetries = 1
+	cronPendingRetryDelay = time.Millisecond
+
+	reg, ws, now := setupCron(t)
+	addJob(t, ws, orch.CronJob{
+		Title: "marker-failure", Kind: "routine", Spec: "@every 1h", Routine: "marker-failure",
+		Enabled: true, CreatedAt: now, Meta: "{}",
+	})
+	routines := routine.NewRegistry()
+	if err := routines.Register(markerFailureRoutine{}); err != nil {
+		t.Fatalf("Register() error: %v", err)
+	}
+	svc := startTestService(t, reg, routines, &fakeSink{}, &fakeTurn{}, "", now)
+	defer svc.Stop()
+	pair := servicePair(t, svc, "valet")
+	job, err := pair.store.Orch().GetCronJobByTitle("marker-failure")
+	if err != nil {
+		t.Fatalf("GetCronJobByTitle() error: %v", err)
+	}
+
+	svc.execute(context.Background(), pair, job)
+
+	pending, ok, err := pair.store.Orch().CronJobPending(job.ID)
+	if err != nil || !ok || pending.Kind != "routine-run" || pending.MarkerID == "" {
+		t.Errorf("pending = %+v, ok = %v, err = %v; want retained reservation", pending, ok, err)
+	}
+}
+
 // TestInboxRouteRecoversAdmittedTurn ensures a route whose synthetic input was
 // already admitted is collected instead of re-admitted.
 func TestInboxRouteRecoversAdmittedTurn(t *testing.T) {

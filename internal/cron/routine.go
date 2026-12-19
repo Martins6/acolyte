@@ -131,15 +131,18 @@ func (s *Service) runRoutine(ctx context.Context, agent registry.Agent, st *stor
 			return nil
 		},
 		OnAdmitted: func(admittedTurn opencode.Admitted) error {
+			// The callback means OpenCode accepted the input even if the
+			// marker writes below fail, so the run is never misclassified as
+			// pre-admission and its reservation is never cleared.
+			admitted = true
 			updated, err := persistAdmittedPendingIf(st, job.ID, ownedGeneration, admittedTurn.SessionID, admittedTurn.InputID, "routine", s.now())
 			if err != nil {
 				// A transient write failure may leave an indeterminate state,
 				// but only if this run still owns the generation.
 				token := cronPendingToken()
-				marked, markErr := st.Orch().SetCronJobPendingIf(job.ID, ownedGeneration, "", token, "indeterminate", s.now())
+				marked, markErr := setCronPendingIf(st, job.ID, ownedGeneration, "", token, "indeterminate", s.now())
 				if markErr == nil && marked {
 					ownedGeneration = token
-					admitted = true
 				}
 				return err
 			}
@@ -150,10 +153,6 @@ func (s *Service) runRoutine(ctx context.Context, agent registry.Agent, st *stor
 			}
 			ownedGeneration = admittedTurn.InputID
 			pendingGeneration = admittedTurn.InputID
-			// The callback means OpenCode accepted the input even if the
-			// mapping write below fails, so the run is never misclassified
-			// as pre-admission.
-			admitted = true
 			// Re-assert the fresh session under our admitted generation so a
 			// recovery pass that won the pre-admission window cannot leave the
 			// mapping on the older session.
@@ -216,9 +215,8 @@ func (s *Service) runRoutine(ctx context.Context, agent registry.Agent, st *stor
 		} else if !cleared {
 			s.logJob(st, job, "warn", "routine completed but a newer run owns the pending state")
 		}
-	} else if pendingGeneration == "" && reservation != "" {
+	} else if !admitted && pendingGeneration == "" && reservation != "" {
 		// The run ended before admission; release only our own reservation.
-		// A false result means an indeterminate admission marker replaced it.
 		if _, clearErr := st.Orch().ClearCronJobPendingIf(job.ID, reservation); clearErr != nil {
 			s.logJob(st, job, "warn", "routine reservation could not be cleared: "+clearErr.Error())
 		}
