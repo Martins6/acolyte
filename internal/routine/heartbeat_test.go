@@ -172,6 +172,47 @@ func TestHeartbeatCreatesFreshSessionPerRun(t *testing.T) {
 	}
 }
 
+func TestHeartbeatPersistsSessionBeforeTurnOutcome(t *testing.T) {
+	ws := t.TempDir()
+	writeRoutineFile(t, filepath.Join(ws, ".acolyte", "HEARTBEAT.md"), "Check the weather.")
+	st, err := store.Open(ws)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	now := time.Now().UTC()
+	if _, err := st.Orch().UpsertSession("cron:heartbeat", "ses_old", now); err != nil {
+		t.Fatalf("upsert old heartbeat session: %v", err)
+	}
+
+	var permissions permissionRecorder
+	client := routineTestClientWithPermissions(t, &permissions, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session":
+			fmt.Fprint(w, `{"data":{"id":"ses_new"}}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_new/synthetic":
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":{"message":"rejected"}}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+
+	env := Env{
+		Agent: registry.Agent{Name: "valet", Workspace: ws}, Workspace: ws,
+		Thread: "cron:heartbeat", Meta: map[string]any{},
+		Now: func() time.Time { return now }, Store: st, OpenCode: client,
+		Log: func(string, string, map[string]any) {},
+	}
+	if _, err := (heartbeatRoutine{}).Run(context.Background(), env, map[string]any{"interval": 60}); err == nil {
+		t.Fatal("heartbeat Run() error = nil, want admission failure")
+	}
+	session, ok, err := st.Orch().GetSessionByThread("cron:heartbeat")
+	if err != nil || !ok || session.OpenCodeSessionID != "ses_new" {
+		t.Errorf("thread session = %+v, %v, %v; want ses_new despite failed turn", session, ok, err)
+	}
+}
+
 func TestHeartbeatRejectsUnsafeNotes(t *testing.T) {
 	t.Run("symlinked file", func(t *testing.T) {
 		ws := t.TempDir()

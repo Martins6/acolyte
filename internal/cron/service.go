@@ -619,6 +619,13 @@ func (s *Service) recoverPendingTurns(ctx context.Context, pair *agentStore) {
 			releaseLock()
 			continue
 		}
+		if pending.Kind == "routine" && result != nil && result.SessionID != "" {
+			if _, err := pair.store.Orch().UpsertSession(cronThread(job), result.SessionID, s.now()); err != nil {
+				releaseLock()
+				log.Printf("cron: persist recovered session for %s: %v", job.Title, err)
+				continue
+			}
+		}
 		if result == nil || strings.TrimSpace(result.ResponseText) == "" {
 			// The marker was delivered but the turn produced no text: there is
 			// nothing to route, so settle it as incomplete instead of logging

@@ -788,11 +788,13 @@ Telegram msg
   → update store (comm_tg_outbox) + registry status
 ```
 
-**Every external event = admit a `synthetic` inbox input.** A cron fire (`simple-dreaming`, heartbeat),
-an inbound message, or a background notification is admitted to the mapped session's **inbox** as
-`type: "synthetic"` (with `description` + `metadata`) and delivered via `queue` (next idle) or `steer`
-(interrupt now). Real user messages use `session.prompt`. **Cron** jobs either run a shell command or
-admit a synthetic event; output is routed via Communication.
+**Every external event = admit a `synthetic` inbox input.** A cron fire (`simple-dreaming`, prompt
+jobs), an inbound message, or a background notification is admitted to the mapped session's **inbox**
+as `type: "synthetic"` (with `description` + `metadata`) and delivered via `queue` (next idle) or
+`steer` (interrupt now). The `heartbeat` routine is the exception: each fire creates a fresh session
+and admits its synthetic routine turn there instead of reusing a mapped session. Real user messages
+use `session.prompt`. **Cron** jobs either run a shell command, run a routine, or admit a synthetic
+event; output is routed via Communication.
 
 ### 14.1 Turn recovery (durable resumability)
 

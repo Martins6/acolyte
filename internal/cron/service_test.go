@@ -1489,6 +1489,61 @@ func TestRecoverPendingTurnsReportsInterruptedRoutineHonestly(t *testing.T) {
 	}
 }
 
+func TestRecoverPendingTurnsRecordsRoutineSession(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+	}{
+		{name: "with output", text: "analysis text"},
+		{name: "without output", text: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg, ws, now := setupCron(t)
+			addJob(t, ws, orch.CronJob{
+				Title: "dream", Kind: "routine", Spec: "@every 72h", Routine: "dream",
+				Enabled: true, CreatedAt: now, Meta: "{}",
+			})
+
+			st, err := store.Open(ws)
+			if err != nil {
+				t.Fatalf("open store: %v", err)
+			}
+			job, err := st.Orch().GetCronJobByTitle("dream")
+			if err != nil {
+				t.Fatalf("GetCronJobByTitle() error: %v", err)
+			}
+			if _, err := st.Orch().UpsertSession("cron:"+job.ID, "ses_old", now); err != nil {
+				t.Fatalf("UpsertSession() error: %v", err)
+			}
+			if err := st.Orch().SetCronJobPending(job.ID, "ses_new", "msg_new", "routine", now.Add(-time.Hour)); err != nil {
+				t.Fatalf("SetCronJobPending() error: %v", err)
+			}
+			if err := st.Close(); err != nil {
+				t.Fatalf("close store: %v", err)
+			}
+
+			turn := &collectingTurn{delivered: true, text: tc.text}
+			svc := startTestService(t, reg, routine.Default(), &fakeSink{}, turn, "", now)
+			defer svc.Stop()
+			pair := servicePair(t, svc, "valet")
+
+			svc.recoverPendingTurns(context.Background(), pair)
+
+			session, ok, err := pair.store.Orch().GetSessionByThread("cron:" + job.ID)
+			if err != nil || !ok || session.OpenCodeSessionID != "ses_new" {
+				t.Errorf("thread session = %+v, %v, %v; want ses_new", session, ok, err)
+			}
+			turns, err := pair.store.Orch().PendingCronTurns(now, 10)
+			if err != nil {
+				t.Fatalf("PendingCronTurns() error: %v", err)
+			}
+			if len(turns) != 0 {
+				t.Errorf("pending turns = %+v, want cleared", turns)
+			}
+		})
+	}
+}
+
 func TestRecoverPendingTurnsLeavesInFlightRunAlone(t *testing.T) {
 	reg, ws, now := setupCron(t)
 	addJob(t, ws, orch.CronJob{

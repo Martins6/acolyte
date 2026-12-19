@@ -54,14 +54,14 @@ func (heartbeatRoutine) Run(ctx context.Context, env Env, args map[string]any) (
 		// No Permissions override: HEARTBEAT.md is user-authored and trusted,
 		// so the turn runs with the agent's normal rules and may use any tool.
 		OnInteraction: interactionLogger(env),
-		OnAdmitted:    env.OnAdmitted,
-		OnCollected:   env.OnCollected,
+		// Record the fresh session before admission so an interrupted run is
+		// already mapped on cron:heartbeat when recovery collects it.
+		OnSession:   func(sessionID string) error { return persistSession(env, sessionID) },
+		OnAdmitted:  env.OnAdmitted,
+		OnCollected: env.OnCollected,
 	})
 	if err != nil {
 		return "", fmt.Errorf("routine: heartbeat turn: %w", err)
-	}
-	if err := persistSession(env, result.SessionID); err != nil {
-		return "", err
 	}
 
 	env.Log("info", "heartbeat completed", map[string]any{
