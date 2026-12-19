@@ -53,18 +53,21 @@ func (s *Service) runRoutine(ctx context.Context, agent registry.Agent, st *stor
 		_ = json.Unmarshal([]byte(job.Meta), &jobMeta)
 	}
 
-	// Reserve a generation before the routine creates or maps a fresh session.
-	// When an older pending run exists, leave it in place: recovery may still
-	// own its output, and this run's mapping writes must wait until its own
-	// admission marker replaces that generation.
-	reservation := ""
-	if _, ok, err := st.Orch().CronJobPending(job.ID); err != nil {
+	// A previous run that is still pending recovery owns its turn output.
+	// Defer this fire until recovery settles it instead of overwriting the
+	// marker at admission, which would lose that run's recoverable output.
+	if previous, ok, err := st.Orch().CronJobPending(job.ID); err != nil {
 		return "", "", false, false, "", err
-	} else if !ok {
-		reservation = cronPendingToken()
-		if err := st.Orch().SetCronJobPending(job.ID, "", reservation, "routine-run", s.now()); err != nil {
-			return "", "", false, false, "", err
-		}
+	} else if ok {
+		s.logJob(st, job, "info", fmt.Sprintf("deferring routine run: previous pending generation %s has not been recovered", previous.MarkerID))
+		return "", sessionID, false, false, "", nil
+	}
+
+	// Reserve a generation before the routine creates or maps a fresh session,
+	// so every mapping write made by this run is fenced on a generation it owns.
+	reservation := cronPendingToken()
+	if err := st.Orch().SetCronJobPending(job.ID, "", reservation, "routine-run", s.now()); err != nil {
+		return "", "", false, false, "", err
 	}
 
 	admitted := false
@@ -78,11 +81,6 @@ func (s *Service) runRoutine(ctx context.Context, agent registry.Agent, st *stor
 		Now:       s.now,
 		Store:     st,
 		PersistSession: func(sessionID string) error {
-			if reservation == "" {
-				// An older pending generation owns the row; wait for
-				// OnAdmitted to install our marker before writing the mapping.
-				return nil
-			}
 			_, err := st.Orch().UpsertCronSessionIfPending(job.ID, reservation, thread, sessionID, s.now())
 			return err
 		},

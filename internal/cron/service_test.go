@@ -363,13 +363,8 @@ func (fencedSessionRoutine) Run(_ context.Context, env routine.Env, _ map[string
 		return "", err
 	}
 	session, ok, err := env.Store.Orch().GetSessionByThread(env.Thread)
-	if err != nil || !ok || session.OpenCodeSessionID != "ses_initial" {
-		return "", errors.New("pre-admission mapping overwrote the older pending run's session")
-	}
-	// Simulate recovery persisting the old session mapping in the gap before
-	// this run's admission replaces the pending generation.
-	if _, err := env.Store.Orch().UpsertSession(env.Thread, "ses_recovered_old", env.Clock()); err != nil {
-		return "", err
+	if err != nil || !ok || session.OpenCodeSessionID != "ses_live_pre" {
+		return "", errors.New("pre-admission mapping was not persisted under the reserved generation")
 	}
 	if err := env.OnAdmitted(opencode.Admitted{SessionID: "ses_live", InputID: "msg_live"}); err != nil {
 		return "", err
@@ -377,9 +372,9 @@ func (fencedSessionRoutine) Run(_ context.Context, env routine.Env, _ map[string
 	return "", nil
 }
 
-// TestRoutineRunReservationFencesLiveSessionMapping ensures a live routine
-// cannot overwrite a newer/recovered thread mapping before it owns the pending
-// generation, and re-asserts its own mapping after admission.
+// TestRoutineRunReservationFencesLiveSessionMapping ensures a live routine's
+// pre-admission mapping is fenced on its reserved generation and re-asserted
+// under the admitted generation.
 func TestRoutineRunReservationFencesLiveSessionMapping(t *testing.T) {
 	reg, ws, now := setupCron(t)
 	addJob(t, ws, orch.CronJob{
@@ -401,9 +396,6 @@ func TestRoutineRunReservationFencesLiveSessionMapping(t *testing.T) {
 	if _, err := pair.store.Orch().UpsertSession(thread, "ses_initial", now); err != nil {
 		t.Fatalf("UpsertSession() error: %v", err)
 	}
-	if err := pair.store.Orch().SetCronJobPending(job.ID, "ses_old", "msg_old", "routine", now.Add(-time.Hour)); err != nil {
-		t.Fatalf("SetCronJobPending() error: %v", err)
-	}
 
 	svc.execute(context.Background(), pair, job)
 
@@ -413,6 +405,62 @@ func TestRoutineRunReservationFencesLiveSessionMapping(t *testing.T) {
 	}
 	if pending, ok, err := pair.store.Orch().CronJobPending(job.ID); err != nil || ok {
 		t.Errorf("pending = %+v, %v, %v; want cleared after completion", pending, ok, err)
+	}
+}
+
+type countingRoutine struct {
+	calls *int
+}
+
+func (countingRoutine) Name() string            { return "counting" }
+func (countingRoutine) Owner() string           { return "test" }
+func (countingRoutine) Description() string     { return "test deferral" }
+func (countingRoutine) Args() []routine.ArgSpec { return nil }
+func (c countingRoutine) Run(_ context.Context, _ routine.Env, _ map[string]any) (string, error) {
+	*c.calls++
+	return "", nil
+}
+
+// TestRoutineDefersWhilePreviousRunPending ensures a scheduled run does not
+// overwrite an older run's pending marker before recovery settles it.
+func TestRoutineDefersWhilePreviousRunPending(t *testing.T) {
+	reg, ws, now := setupCron(t)
+	addJob(t, ws, orch.CronJob{
+		Title: "deferred", Kind: "routine", Spec: "@every 1h", Routine: "counting",
+		Enabled: true, CreatedAt: now, Meta: "{}",
+	})
+	calls := 0
+	routines := routine.NewRegistry()
+	if err := routines.Register(countingRoutine{calls: &calls}); err != nil {
+		t.Fatalf("Register() error: %v", err)
+	}
+	svc := startTestService(t, reg, routines, &fakeSink{}, &fakeTurn{}, "", now)
+	defer svc.Stop()
+	pair := servicePair(t, svc, "valet")
+	job, err := pair.store.Orch().GetCronJobByTitle("deferred")
+	if err != nil {
+		t.Fatalf("GetCronJobByTitle() error: %v", err)
+	}
+	if err := pair.store.Orch().SetCronJobPending(job.ID, "ses_old", "msg_old", "routine", now.Add(-time.Hour)); err != nil {
+		t.Fatalf("SetCronJobPending() error: %v", err)
+	}
+
+	svc.execute(context.Background(), pair, job)
+
+	if calls != 0 {
+		t.Errorf("routine calls = %d, want 0 while a previous run is pending", calls)
+	}
+	pending, ok, err := pair.store.Orch().CronJobPending(job.ID)
+	if err != nil || !ok || pending.MarkerID != "msg_old" || pending.SessionID != "ses_old" {
+		t.Errorf("pending = %+v, ok = %v, err = %v; want old generation intact", pending, ok, err)
+	}
+
+	if err := pair.store.Orch().ClearCronJobPending(job.ID); err != nil {
+		t.Fatalf("ClearCronJobPending() error: %v", err)
+	}
+	svc.execute(context.Background(), pair, job)
+	if calls != 1 {
+		t.Errorf("routine calls = %d, want 1 after pending cleared", calls)
 	}
 }
 
