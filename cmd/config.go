@@ -57,8 +57,8 @@ var configCmd = &cobra.Command{
   acolyte config <agent> edit                      open opencode.jsonc in $EDITOR
   acolyte config <agent> env [key]                 list secrets and where they come from
 
-Secrets resolve in this order (highest first): --env KEY=VALUE, process
-environment, <workspace>/.env, $ACOLYTE_HOME/.env. ` + "`env`" + ` prints the winning
+Secrets resolve in this order (highest first): --env KEY=VALUE and --env-file,
+process environment, <workspace>/.env, $ACOLYTE_HOME/.env. ` + "`env`" + ` prints the winning
 layer as a CONFIG-<KEY>:<source> label and masks the value.
 
 Supported set keys:
@@ -187,7 +187,7 @@ func runConfigEnv(w io.Writer, ref, key string, flags configFlags) error {
 	if key != "" {
 		value, source, ok := loaded.Resolve(key)
 		if !ok {
-			return fmt.Errorf("config: %s is not set for agent %q (checked --env, process env, .env-workspace, .env-global)", key, target.Name)
+			return fmt.Errorf("config: %s is not set for agent %q (checked --env, --env-file, process env, .env-workspace, .env-global)", key, target.Name)
 		}
 		report.Env = []envEntry{newEnvEntry(key, value, source)}
 		return printConfigEnv(w, report, flags.JSON)
@@ -252,7 +252,7 @@ func printConfigEnv(w io.Writer, report envReport, jsonOut bool) error {
 	fmt.Fprintf(w, "Agent:     %s\n", report.Agent)
 	fmt.Fprintf(w, "Workspace: %s\n\n", report.Workspace)
 	if len(report.Env) == 0 {
-		fmt.Fprintln(w, "No secrets declared in --env, <workspace>/.env, or $ACOLYTE_HOME/.env.")
+		fmt.Fprintln(w, "No secrets declared in --env, --env-file, <workspace>/.env, or $ACOLYTE_HOME/.env.")
 		return nil
 	}
 	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)

@@ -150,7 +150,8 @@ See [`orchestrator/config.md`](orchestrator/config.md) for the full walkthrough.
 
 Acolyte resolves secrets in layers, highest priority first:
 
-1. `--env KEY=VALUE` on the invocation (repeatable; never written to disk).
+1. `--env KEY=VALUE` or `--env-file <path>` on the invocation (repeatable; never written to
+   disk; `--env-file -` reads stdin).
 2. The process environment.
 3. `<workspace>/.env` — per-agent secrets.
 4. `$ACOLYTE_HOME/.env` — global secrets (bot tokens, shared keys).

@@ -68,6 +68,21 @@ walks up from the current workspace), `--as user|agent`, and `--json`. See
 only, and wins over the process environment, `<workspace>/.env`, and `$ACOLYTE_HOME/.env` (in that
 order). `acolyte config <agent> env [key]` reports the winning source per key and masks the value.
 
+`--env-file <path>` (repeatable) reads the same layer from a file, or from stdin with
+`--env-file -`, so a secret does not have to appear in `argv` (where `ps` and
+`/proc/<pid>/cmdline` can see it):
+
+```bash
+printf 'TELEGRAM_BOT_TOKEN=%s\n' "$TOKEN" | acolyte start --env-file -
+acolyte start --env-file ~/.config/acolyte-secrets.env   # chmod 600
+```
+
+Each line is one `KEY=VALUE` pair; blank lines, `#` comments, and a leading `export ` are ignored,
+and values are taken literally (no `$VAR` expansion or quote stripping). File entries and `--env`
+entries share the highest-precedence `cli` layer; an explicit `--env` wins over an `--env-file`
+entry for the same key, and later flags win over earlier ones. Malformed input names the source and
+line but never echoes the value. `--env -` is rejected: use `--env-file -` for stdin.
+
 ## Targeting an agent
 
 For `run`, `attach`, `inbox`, `notify-user`, `memory export`, `memory import`, and `cron` job
