@@ -533,6 +533,9 @@ func (stealingAdmissionRoutine) Run(_ context.Context, env routine.Env, _ map[st
 	if _, err := env.Store.Orch().UpsertSession(env.Thread, "ses_newer", env.Clock()); err != nil {
 		return "", err
 	}
+	if err := env.PersistSession("ses_stale"); err == nil {
+		return "", errors.New("stale session mapping succeeded after losing ownership")
+	}
 	if err := env.OnAdmitted(opencode.Admitted{SessionID: "ses_stale", InputID: "msg_stale"}); err == nil {
 		return "", errors.New("stale admission overwrote the newer generation")
 	}
@@ -1657,6 +1660,55 @@ func TestRecoverPendingTurnsSettlesUnfinishedRoutine(t *testing.T) {
 	}
 	if !storeLogContains(t, pair.store, "the routine body did not finish") {
 		t.Errorf("logs = %v, want the incomplete-routine note", storeLogMessages(t, pair.store))
+	}
+}
+
+// TestRecoverPendingTurnsSkipsLiveRoutineReservation ensures recovery in
+// another daemon skips a routine-run generation whose routine still holds the
+// cross-process run lock, then settles it once the lock is released.
+func TestRecoverPendingTurnsSkipsLiveRoutineReservation(t *testing.T) {
+	reg, ws, now := setupCron(t)
+	addJob(t, ws, orch.CronJob{
+		Title: "dream", Kind: "routine", Spec: "@every 72h", Routine: "dream",
+		Enabled: true, CreatedAt: now, Meta: "{}",
+	})
+	st, err := store.Open(ws)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	job, err := st.Orch().GetCronJobByTitle("dream")
+	if err != nil {
+		t.Fatalf("GetCronJobByTitle() error: %v", err)
+	}
+	if err := st.Orch().SetCronJobPending(job.ID, "", "live_reservation", "routine-run", now.Add(-time.Hour)); err != nil {
+		t.Fatalf("SetCronJobPending() error: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	turn := &collectingTurn{delivered: true, text: "ignored"}
+	svc := startTestService(t, reg, routine.Default(), &fakeSink{}, turn, "", now)
+	defer svc.Stop()
+	pair := servicePair(t, svc, "valet")
+
+	live, err := lock.AcquireSession(context.Background(), routineRunLockID(job.ID))
+	if err != nil {
+		t.Fatalf("AcquireSession() error: %v", err)
+	}
+
+	svc.recoverPendingTurns(context.Background(), pair)
+	pending, ok, err := pair.store.Orch().CronJobPending(job.ID)
+	if err != nil || !ok || pending.MarkerID != "live_reservation" {
+		t.Fatalf("pending = %+v, ok = %v, err = %v; want live reservation intact", pending, ok, err)
+	}
+
+	if err := live.Release(); err != nil {
+		t.Fatalf("Release() error: %v", err)
+	}
+	svc.recoverPendingTurns(context.Background(), pair)
+	if pending, ok, err := pair.store.Orch().CronJobPending(job.ID); err != nil || ok {
+		t.Errorf("pending = %+v, ok = %v, err = %v; want settled after lock release", pending, ok, err)
 	}
 }
 

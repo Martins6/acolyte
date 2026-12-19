@@ -3,16 +3,39 @@ package cron
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
+	"github.com/martins6/acolyte/internal/lock"
 	"github.com/martins6/acolyte/internal/opencode"
 	"github.com/martins6/acolyte/internal/registry"
 	"github.com/martins6/acolyte/internal/routine"
 	"github.com/martins6/acolyte/internal/store"
 	"github.com/martins6/acolyte/internal/store/orch"
 )
+
+// routineRunLockID is the cross-process lock a live routine holds from
+// reservation until completion. Recovery checks it before settling a
+// non-collectable routine-run state so another daemon cannot reclaim a live
+// reservation.
+func routineRunLockID(jobID string) string {
+	return "cron-routine:" + jobID
+}
+
+// routineRunActive reports whether another process holds the routine run lock.
+func routineRunActive(ctx context.Context, jobID string) bool {
+	lockCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancel()
+	held, err := lock.AcquireSession(lockCtx, routineRunLockID(jobID))
+	if err != nil {
+		return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+	}
+	_ = held.Release()
+	return false
+}
 
 func (s *Service) runRoutine(ctx context.Context, agent registry.Agent, st *store.Store, job orch.CronJob) (string, string, bool, bool, string, error) {
 	if s.routines == nil {
@@ -47,6 +70,14 @@ func (s *Service) runRoutine(ctx context.Context, agent registry.Agent, st *stor
 	if ok {
 		sessionID = session.OpenCodeSessionID
 	}
+
+	// Hold the cross-process routine lock for the whole run so recovery in
+	// another daemon cannot settle this live run's reservation.
+	held, err := lock.AcquireSession(ctx, routineRunLockID(job.ID))
+	if err != nil {
+		return "", "", false, false, "", fmt.Errorf("cron: lock routine %s: %w", job.Routine, err)
+	}
+	defer func() { _ = held.Release() }()
 
 	jobMeta := map[string]any{}
 	if strings.TrimSpace(job.Meta) != "" {
@@ -90,8 +121,14 @@ func (s *Service) runRoutine(ctx context.Context, agent registry.Agent, st *stor
 		Now:       s.now,
 		Store:     st,
 		PersistSession: func(sessionID string) error {
-			_, err := st.Orch().UpsertCronSessionIfPending(job.ID, ownedGeneration, thread, sessionID, s.now())
-			return err
+			updated, err := st.Orch().UpsertCronSessionIfPending(job.ID, ownedGeneration, thread, sessionID, s.now())
+			if err != nil {
+				return err
+			}
+			if !updated {
+				return fmt.Errorf("cron: routine %s lost pending generation before mapping session", job.Title)
+			}
+			return nil
 		},
 		OnAdmitted: func(admittedTurn opencode.Admitted) error {
 			updated, err := persistAdmittedPendingIf(st, job.ID, ownedGeneration, admittedTurn.SessionID, admittedTurn.InputID, "routine", s.now())

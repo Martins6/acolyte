@@ -530,6 +530,10 @@ func (s *Service) recoverPendingTurns(ctx context.Context, pair *agentStore) {
 			continue
 		}
 		if pending.Kind == "indeterminate" || pending.Kind == "routine-run" || strings.TrimSpace(pending.MarkerID) == "" {
+			if (pending.Kind == "routine-run" || pending.Kind == "indeterminate") && routineRunActive(ctx, pending.JobID) {
+				// A live routine in another daemon still owns this generation.
+				continue
+			}
 			// Admission was confirmed but no collectable marker exists (or a
 			// routine body stopped after consuming its last turn). There is
 			// nothing to collect; settle the run honestly. Re-check first so a
