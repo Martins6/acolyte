@@ -102,6 +102,10 @@ jobs:
           # against the PR branch. The review body itself remains a channel the
           # agent could be steered into.
           OPENCODE_PERMISSION: '{ "bash": { "*": "deny", "gh*": "deny", "gh pr view*": "allow", "gh pr diff*": "allow", "gh auth*": "deny", "gh api*": "deny", "gh secret*": "deny", "gh repo*": "deny", "*$*": "deny" }, "edit": "deny", "write": "deny", "apply_patch": "deny", "patch": "deny", "multiedit": "deny", "webfetch": "deny", "websearch": "deny", "task": "deny" }'
+          # The pinned action commit invokes `opencode github run`, which the
+          # 2.x CLI dropped. The installer honours VERSION, so pin the last
+          # compatible 1.x CLI instead of the moving latest channel.
+          VERSION: "1.19.6"
         with:
           model: opencode-go/gpt-6-luna
           agent: build
