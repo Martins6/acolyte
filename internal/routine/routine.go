@@ -46,6 +46,12 @@ type Env struct {
 	// InboxSession delivers an external event to a specific session.
 	InboxSession func(ctx context.Context, sessionID, text string, meta map[string]any) (string, string, error)
 	Log          func(level, message string, meta map[string]any)
+	// PersistSession maps the routine's thread to sessionID only while the
+	// current run still owns the job's pending generation. Cron sets it so a
+	// fresh-session routine cannot overwrite a newer or recovered mapping.
+	// Optional; callers without a generation fence may fall back to writing
+	// the mapping directly.
+	PersistSession func(sessionID string) error
 	// OnAdmitted persists the marker of a turn the routine just admitted, so a
 	// run interrupted by a restart can still have its output collected. It is
 	// optional and must not change routine behavior.

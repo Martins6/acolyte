@@ -105,27 +105,3 @@ func TestDreamWriterPermissionsAllowOnlyMemoryPaths(t *testing.T) {
 		}
 	}
 }
-
-func TestHeartbeatPermissionsAreReadOnly(t *testing.T) {
-	ws := t.TempDir()
-	base := filepath.ToSlash(filepath.Clean(ws))
-	rules := heartbeatPermissions(ws)
-
-	tests := []struct {
-		action   string
-		resource string
-		want     string
-	}{
-		{"shell", `acolyte inbox --agent-name valet --session-id ses_user "hi"`, opencode.PermissionDeny},
-		{"shell", `/usr/local/bin/acolyte inbox --agent-name valet "hi"`, opencode.PermissionDeny},
-		{"shell", "rm -rf " + base, opencode.PermissionDeny},
-		{"read", base + "/.acolyte/HEARTBEAT.md", opencode.PermissionAllow},
-		{"edit", base + "/.acolyte/HEARTBEAT.md", opencode.PermissionDeny},
-		{"edit", base + "/main.go", opencode.PermissionDeny},
-	}
-	for _, tt := range tests {
-		if got := permissionEffect(rules, tt.action, tt.resource); got != tt.want {
-			t.Errorf("%s %s = %s, want %s", tt.action, tt.resource, got, tt.want)
-		}
-	}
-}

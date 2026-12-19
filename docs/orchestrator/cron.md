@@ -34,19 +34,20 @@ the [routines catalog](../README.md#routines) and `acolyte cron routine-list`.
   default; `--dry-run` makes the prompt proposal-only and audits any changed paths in `mem_dreams`.
   Both phases run under a session-scoped permission ruleset: analysis is read-only; the writer may
   edit only `.acolyte/*.md` (not `HEARTBEAT.md` or `WORKSPACE.md`) and `.agents/skills/<id>/SKILL.md`.
-- **`heartbeat`** — prompt-guided: reads `HEARTBEAT.md` + the latest non-cron session and instructs the
-  agent to reply `NOTIFY: <message>` only when something is genuinely interesting; otherwise
-  `NO_ACTION`. Its turn is fully read-only; the routine delivers the notification itself.
+- **`heartbeat`** — a plain cron routine: each fire creates a fresh session in the agent's
+  workspace, runs a minimal prompt built from `.acolyte/HEARTBEAT.md`, and lets the agent execute
+  those instructions with its normal permissions and tools. It does not digest the user's session,
+  does not parse a reply, and does not deliver anything itself.
 
 Routine turns apply their rules with `PATCH /api/session/{id}` before the turn and restore the
 previous session rules afterwards. OpenCode evaluates session rules after the agent's rules
 (last match wins), so this is an enforced tool boundary rather than prompt guidance.
 
-Routine output returns empty so cron does not double-notify; heartbeat delivery is performed by the
-routine through the communication sink. Routine jobs default both success and failure routing to
-`log` (internal); an explicit `--on-success`/`--on-failure` can still choose `inbox` or
-`notify-user`. Routine jobs always run in `cron:<job ID>` and reject `--session-id`, even if a
-stored row carries one.
+Routine output returns empty so cron does not double-notify; `heartbeat` reaches the user only when
+the agent runs `acolyte notify-user` (or another normal tool) as `HEARTBEAT.md` instructs. Routine
+jobs default both success and failure routing to `log` (internal); an explicit
+`--on-success`/`--on-failure` can still choose `inbox` or `notify-user`. Routine jobs always run in
+`cron:<job ID>` and reject `--session-id`, even if a stored row carries one.
 
 ## CLI
 ```bash

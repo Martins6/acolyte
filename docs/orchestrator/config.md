@@ -96,14 +96,18 @@ Prints where each secret comes from — the same resolution the daemon and cron 
 
 | Priority | Source | Label |
 | -------- | ------ | ----- |
-| 1 (highest) | `--env KEY=VALUE` on this invocation | `cli` |
+| 1 (highest) | `--env KEY=VALUE` or `--env-file <path>` on this invocation | `cli` |
 | 2 | process environment | `process` |
 | 3 | `<workspace>/.env` | `.env-workspace` |
 | 4 | `$ACOLYTE_HOME/.env` | `.env-global` |
 
-Without a key, `env` lists every key declared in `--env` or either `.env` file (process-only
-keys are not enumerated). With a key, it resolves that key from all four layers, so a
+Without a key, `env` lists every key declared in `--env`, `--env-file`, or either `.env` file
+(process-only keys are not enumerated). With a key, it resolves that key from all four layers, so a
 process-only secret still reports `process`.
+
+`--env-file` feeds the same `cli` layer as `--env` and reads `KEY=VALUE` lines from a file, or from
+stdin with `--env-file -`, which keeps long-lived commands such as `acolyte start` from exposing the
+value in `ps`. An explicit `--env` wins over an `--env-file` entry for the same key.
 
 ```text
 $ acolyte config valet env

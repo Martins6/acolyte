@@ -530,6 +530,10 @@ func (s *Service) recoverPendingTurns(ctx context.Context, pair *agentStore) {
 			continue
 		}
 		if pending.Kind == "indeterminate" || pending.Kind == "routine-run" || strings.TrimSpace(pending.MarkerID) == "" {
+			if (pending.Kind == "routine-run" || pending.Kind == "indeterminate") && routineRunActive(ctx, pending.JobID) {
+				// A live routine in another daemon still owns this generation.
+				continue
+			}
 			// Admission was confirmed but no collectable marker exists (or a
 			// routine body stopped after consuming its last turn). There is
 			// nothing to collect; settle the run honestly. Re-check first so a
@@ -618,6 +622,18 @@ func (s *Service) recoverPendingTurns(ctx context.Context, pair *agentStore) {
 			s.settleInterruptedRun(pair.store, job, pending.MarkerID, "the turn produced no output")
 			releaseLock()
 			continue
+		}
+		if pending.Kind == "routine" && result != nil && result.SessionID != "" {
+			updated, err := pair.store.Orch().UpsertCronSessionIfPending(job.ID, pending.MarkerID, cronThread(job), result.SessionID, s.now())
+			if err != nil {
+				releaseLock()
+				log.Printf("cron: persist recovered session for %s: %v", job.Title, err)
+				continue
+			}
+			if !updated {
+				releaseLock()
+				continue
+			}
 		}
 		if result == nil || strings.TrimSpace(result.ResponseText) == "" {
 			// The marker was delivered but the turn produced no text: there is
@@ -837,6 +853,30 @@ func persistAdmittedPending(st *store.Store, jobID, sessionID, markerID, kind st
 	return err
 }
 
+// setCronPendingIf is the compare-and-set pending writer for routine
+// generations, injectable for transient-failure tests.
+var setCronPendingIf = func(st *store.Store, jobID, expectedMarker, sessionID, markerID, kind string, at time.Time) (bool, error) {
+	return st.Orch().SetCronJobPendingIf(jobID, expectedMarker, sessionID, markerID, kind, at)
+}
+
+// persistAdmittedPendingIf retries transient failures of a compare-and-set
+// admission transition. A false result without an error means ownership was
+// lost and must not be retried.
+func persistAdmittedPendingIf(st *store.Store, jobID, expectedMarker, sessionID, markerID, kind string, at time.Time) (bool, error) {
+	var err error
+	for attempt := 0; attempt < cronPendingRetries; attempt++ {
+		var updated bool
+		updated, err = setCronPendingIf(st, jobID, expectedMarker, sessionID, markerID, kind, at)
+		if err == nil {
+			return updated, nil
+		}
+		if attempt+1 < cronPendingRetries {
+			time.Sleep(cronPendingRetryDelay)
+		}
+	}
+	return false, err
+}
+
 // settleInterruptedRun stops a marker that can never produce output from being
 // probed forever. It clears the pending turn only if the generation still
 // matches, records an honest incomplete note, and marks the run as attempted.
@@ -892,8 +932,9 @@ func (s *Service) route(ctx context.Context, st *store.Store, agent registry.Age
 		switch {
 		case job.Kind == "routine":
 			// Routine output is internal by default. Routines that need to
-			// reach the user deliver through the sink themselves (heartbeat),
-			// and an explicit on_success/on_failure can still opt in.
+			// reach the user do so through their own tools (for example the
+			// heartbeat running `acolyte notify-user`), and an explicit
+			// on_success/on_failure can still opt in.
 			action = "log"
 		case success && job.Kind == "shell":
 			action = "inbox"

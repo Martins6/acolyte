@@ -61,7 +61,7 @@ Or follow along to manually set up:
 
    Acolyte resolves secrets in layers, highest priority first:
 
-   1. `--env KEY=VALUE` on the invocation, for example `acolyte start --env TELEGRAM_BOT_TOKEN=...` (repeatable, never written to disk).
+   1. `--env KEY=VALUE` or `--env-file <path>` on the invocation, for example `acolyte start --env TELEGRAM_BOT_TOKEN=...` (repeatable, never written to disk; `--env-file -` reads stdin so the value stays out of `ps`).
    2. The process environment.
    3. `<workspace>/.env` — per-agent secrets.
    4. `$ACOLYTE_HOME/.env` — global secrets.

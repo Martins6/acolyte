@@ -101,11 +101,14 @@ and the **`acolyte` CLI** (plus `CONFIG.md` for orientation).
 | Scheduled capabilities (heartbeat, dream/learn runs, tasks)            | cron jobs                                                      | `acolyte cron list`                                                              |
 | Identity (name, description), comms settings (channels, allowed users, board) | registry / agent DB                                    | `acolyte status` (identity/activity), `acolyte config <agent> get` (full config) |
 | Persona / self-description                                             | `.acolyte/*.md`                                                | loaded into context (memory-load)                                                |
-| Secrets (bot token, API keys)                                          | `$ACOLYTE_HOME/.env` (global) + `<workspace>/.env` (per-agent) + `--env` overrides | never in-repo; `acolyte config <agent> env [KEY]` reports the winning layer              |
+| Secrets (bot token, API keys)                                          | `$ACOLYTE_HOME/.env` (global) + `<workspace>/.env` (per-agent) + `--env`/`--env-file` overrides | never in-repo; `acolyte config <agent> env [KEY]` reports the winning layer              |
 
-**Secrets precedence [DECISION]:** `--env KEY=VALUE` on the invocation > existing process env >
-`<workspace>/.env` > `$ACOLYTE_HOME/.env`. The CLI and the runtime (daemon adapters, cron shell
-jobs) resolve through the same `internal/secrets` code, and every value carries its source:
+**Secrets precedence [DECISION]:** `--env KEY=VALUE` / `--env-file` on the invocation > existing
+process env > `<workspace>/.env` > `$ACOLYTE_HOME/.env`. `--env-file <path>` (or `--env-file -` for
+stdin) keeps a long-lived command's secret out of `argv`; both flag forms share the `cli` layer, and
+an explicit `--env` wins over an `--env-file` entry for the same key. The CLI and the runtime
+(daemon adapters, cron shell jobs) resolve through the same `internal/secrets` code, and every
+value carries its source:
 `acolyte config <agent> env [KEY]` prints `CONFIG-<KEY>:<source>` labels
 (`.env-global`, `.env-workspace`, `process`, `cli`) with masked values. Both files are gitignored
 and never scaffolded by `acolyte new`. Workspace values are scoped to that agent (returned as a
@@ -555,13 +558,13 @@ Routines run in their own cron session; they are not bound to a user session.
 
 ### 10.3 Heartbeat (the `heartbeat` routine)
 
-Runs every `schedule.heartbeat_minutes` minutes **in its own session**. It reads the latest
-**non-cron** session + the notes in **`HEARTBEAT.md`** and runs a **prompt-guided** check. The default
-prompt instructs the agent to reply `NOTIFY: <message>` only when something is genuinely
-interesting; otherwise it replies exactly `NO_ACTION`. The routine delivers the notification to the
-latest user session through the communication sink, so the turn stays read-only and the model never
-runs a shell command. The routine returns empty so cron does not double-notify. See
-`docs/orchestrator/heartbeat.md`.
+Runs every `schedule.heartbeat_minutes` minutes. Each fire creates a **fresh session** in the
+agent's workspace, reads **`.acolyte/HEARTBEAT.md`** (a regular file; symlinks are rejected), and
+runs a minimal prompt that identifies the agent and instructs it to execute the file. The turn uses
+the agent's **normal permissions and tools**. The routine does not digest the latest user session,
+does not parse a reply, and does not deliver anything: the agent reaches the user with
+`acolyte notify-user` (or another normal tool) as the file instructs. The routine returns empty so
+cron does not double-notify. See `docs/orchestrator/heartbeat.md`.
 
 ### 10.4 Message primitives
 
@@ -584,8 +587,8 @@ Two ways to move a message (both target an agent/session like the CLI below):
 Common targeting flags: `--agent-name <name>` **xor** `--workspace-folder <path>` (if neither, infer
 from a valid pwd), and `--session-id <id>` (optional; default = latest session for `prompt`/`shell`;
 `routine` jobs reject it because they own a `cron:<job ID>` session). Every command also accepts a
-repeatable `--env KEY=VALUE`, which is the highest-precedence secrets layer for that invocation
-(§4).
+repeatable `--env KEY=VALUE` and `--env-file <path>`, which are the highest-precedence secrets
+layer for that invocation (§4).
 
 | Command                                                                                                                                                                                                                                                                                        | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -659,10 +662,10 @@ authentication: `--as` is attribution only.
   surrounding content, and a locally edited managed skill is never overwritten or deleted (the
   operation fails instead). On adoption the stored mode wins over the requested one, so artifacts
   and the setting stay consistent. `disable` is unaware only: invites and pings still work.
-- **Heartbeat:** the block assumes [#139](https://github.com/Martins6/acolyte/issues/139) (a plain
-  routine cron job that runs `HEARTBEAT.md` with normal permissions). Under the current read-only
-  heartbeat it is inert; the board inbox remains available via the CLI. The board feature makes no
-  changes to `internal/routine/heartbeat.go`, the cron service, or `routine.Env`.
+- **Heartbeat:** `args.heartbeat` appends the `.acolyte/HEARTBEAT.md` block, which the heartbeat
+  routine runs like any other instruction in that file, with the agent's normal permissions. The
+  board feature makes no changes to `internal/routine/heartbeat.go`, the cron service, or
+  `routine.Env`.
 
 ---
 
@@ -788,11 +791,13 @@ Telegram msg
   → update store (comm_tg_outbox) + registry status
 ```
 
-**Every external event = admit a `synthetic` inbox input.** A cron fire (`simple-dreaming`, heartbeat),
-an inbound message, or a background notification is admitted to the mapped session's **inbox** as
-`type: "synthetic"` (with `description` + `metadata`) and delivered via `queue` (next idle) or `steer`
-(interrupt now). Real user messages use `session.prompt`. **Cron** jobs either run a shell command or
-admit a synthetic event; output is routed via Communication.
+**Every external event = admit a `synthetic` inbox input.** A cron fire (`simple-dreaming`, prompt
+jobs), an inbound message, or a background notification is admitted to the mapped session's **inbox**
+as `type: "synthetic"` (with `description` + `metadata`) and delivered via `queue` (next idle) or
+`steer` (interrupt now). The `heartbeat` routine is the exception: each fire creates a fresh session
+and admits its synthetic routine turn there instead of reusing a mapped session. Real user messages
+use `session.prompt`. **Cron** jobs either run a shell command, run a routine, or admit a synthetic
+event; output is routed via Communication.
 
 ### 14.1 Turn recovery (durable resumability)
 
@@ -927,8 +932,9 @@ than re-running it.
     `communication`, `schedule`, `engine`; full key reference in `docs/README.md`.
 16. **`simple-dreaming`** = headless cron job, every `days` days over the last `days` days;
     conservative (write only when super extra clear) + super-compact (§6.3).
-17. **Heartbeat** = the `heartbeat` routine (a `routine`-kind cron job) in its own session; errs
-    toward silence; surfaces to the user on the latest session (§10.3).
+17. **Heartbeat** = the `heartbeat` routine (a `routine`-kind cron job); each fire runs
+    `HEARTBEAT.md` in a fresh session with the agent's normal permissions; errs toward silence;
+    notifications are agent-driven (§10.3).
 18. **Cron job model** = `owner` × `kind`; kinds **`prompt` | `shell` | `routine`** (renamed from
     `agent`); shell jobs use **`$SHELL`** (not `sh`) (§10.1).
 19. **Routines** = named headless behaviors registered by modules with arg schemas; listed via
@@ -937,9 +943,11 @@ than re-running it.
 notify-user`** = user-only, never agent, never session (v0 `notify`) (§10.4).
 21. **`synthetic`/`inbox` validated by spike** (2026-11-05, OpenCode v2.2.5): external events reach
     the model + trigger reactions; confirmed request shapes in §5.2; no `--trusted` marker needed.
-22. **Secrets = layered config** (§4): `--env KEY=VALUE` (highest) > process env >
+22. **Secrets = layered config** (§4): `--env KEY=VALUE` / `--env-file` (highest) > process env >
     `<workspace>/.env` > `$ACOLYTE_HOME/.env`; CLI and runtime share one resolver, and
     `acolyte config <agent> env` reports `CONFIG-<KEY>:<source>` provenance with masked values.
+    A secret value never has to appear in `argv`: `--env-file <path>` and `--env-file -` (stdin)
+    both land in the `cli` layer.
     Workspace values are scoped, never process-global. Both files are gitignored and never
     scaffolded.
 23. **One daemon serves all registered agents** (§1/§14); per-agent isolation and supervision
@@ -949,10 +957,10 @@ notify-user`** = user-only, never agent, never session (v0 `notify`) (§10.4).
     `acolyte cron --dry-run` make the run proposal-only. Both model phases use a session-scoped
     OpenCode permission ruleset (analysis read-only; writer limited to the memory allowlist), and
     every run records `mem_dreams` with the changed paths (§6.3).
-26. **Heartbeat delivery** is routine-owned: the model replies `NOTIFY: <message>` when genuinely
-    interesting (otherwise `NO_ACTION`), and the routine delivers it to the latest non-cron session
-    through the communication sink. The turn is read-only and the routine returns empty so cron does
-    not double-notify (§10.3).
+26. **Heartbeat is a plain cron routine**: a fresh session per fire runs `.acolyte/HEARTBEAT.md`
+    with the agent's normal permissions. There is no `NOTIFY:` parsing and no routine-side
+    delivery; the agent uses `acolyte notify-user` itself, and the routine returns empty so cron
+    does not double-notify (§10.3).
 27. **The OpenCode V2 contract is pinned** to `2.2.7`: the release's `/openapi.json` is vendored
     under `internal/opencode/contract/`, guarded by a hash + path/schema contract test, and CI
     installs the same version (§5.1, `docs/opencode/v2-contract.md`).
