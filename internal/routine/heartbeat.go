@@ -55,8 +55,15 @@ func (heartbeatRoutine) Run(ctx context.Context, env Env, args map[string]any) (
 		// so the turn runs with the agent's normal rules and may use any tool.
 		OnInteraction: interactionLogger(env),
 		// Record the fresh session before admission so an interrupted run is
-		// already mapped on cron:heartbeat when recovery collects it.
-		OnSession:   func(sessionID string) error { return persistSession(env, sessionID) },
+		// already mapped on cron:heartbeat when recovery collects it. Cron
+		// supplies a generation-fenced writer so a concurrent recovery pass
+		// cannot overwrite a newer mapping.
+		OnSession: func(sessionID string) error {
+			if env.PersistSession != nil {
+				return env.PersistSession(sessionID)
+			}
+			return persistSession(env, sessionID)
+		},
 		OnAdmitted:  env.OnAdmitted,
 		OnCollected: env.OnCollected,
 	})

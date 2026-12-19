@@ -350,6 +350,122 @@ func TestRoutineKeepsRunPendingAfterTurnCollected(t *testing.T) {
 	}
 }
 
+// fencedSessionRoutine simulates a fresh-session routine (like heartbeat)
+// writing its session mapping in the pre-admission window.
+type fencedSessionRoutine struct{}
+
+func (fencedSessionRoutine) Name() string            { return "fenced-session" }
+func (fencedSessionRoutine) Owner() string           { return "test" }
+func (fencedSessionRoutine) Description() string     { return "test fenced session mapping" }
+func (fencedSessionRoutine) Args() []routine.ArgSpec { return nil }
+func (fencedSessionRoutine) Run(_ context.Context, env routine.Env, _ map[string]any) (string, error) {
+	if err := env.PersistSession("ses_live_pre"); err != nil {
+		return "", err
+	}
+	session, ok, err := env.Store.Orch().GetSessionByThread(env.Thread)
+	if err != nil || !ok || session.OpenCodeSessionID != "ses_initial" {
+		return "", errors.New("pre-admission mapping overwrote the older pending run's session")
+	}
+	// Simulate recovery persisting the old session mapping in the gap before
+	// this run's admission replaces the pending generation.
+	if _, err := env.Store.Orch().UpsertSession(env.Thread, "ses_recovered_old", env.Clock()); err != nil {
+		return "", err
+	}
+	if err := env.OnAdmitted(opencode.Admitted{SessionID: "ses_live", InputID: "msg_live"}); err != nil {
+		return "", err
+	}
+	return "", nil
+}
+
+// TestRoutineRunReservationFencesLiveSessionMapping ensures a live routine
+// cannot overwrite a newer/recovered thread mapping before it owns the pending
+// generation, and re-asserts its own mapping after admission.
+func TestRoutineRunReservationFencesLiveSessionMapping(t *testing.T) {
+	reg, ws, now := setupCron(t)
+	addJob(t, ws, orch.CronJob{
+		Title: "fenced", Kind: "routine", Spec: "@every 1h", Routine: "fenced-session",
+		Enabled: true, CreatedAt: now, Meta: "{}",
+	})
+	routines := routine.NewRegistry()
+	if err := routines.Register(fencedSessionRoutine{}); err != nil {
+		t.Fatalf("Register() error: %v", err)
+	}
+	svc := startTestService(t, reg, routines, &fakeSink{}, &fakeTurn{}, "", now)
+	defer svc.Stop()
+	pair := servicePair(t, svc, "valet")
+	job, err := pair.store.Orch().GetCronJobByTitle("fenced")
+	if err != nil {
+		t.Fatalf("GetCronJobByTitle() error: %v", err)
+	}
+	thread := "cron:" + job.ID
+	if _, err := pair.store.Orch().UpsertSession(thread, "ses_initial", now); err != nil {
+		t.Fatalf("UpsertSession() error: %v", err)
+	}
+	if err := pair.store.Orch().SetCronJobPending(job.ID, "ses_old", "msg_old", "routine", now.Add(-time.Hour)); err != nil {
+		t.Fatalf("SetCronJobPending() error: %v", err)
+	}
+
+	svc.execute(context.Background(), pair, job)
+
+	session, ok, err := pair.store.Orch().GetSessionByThread(thread)
+	if err != nil || !ok || session.OpenCodeSessionID != "ses_live" {
+		t.Errorf("thread session = %+v, %v, %v; want ses_live", session, ok, err)
+	}
+	if pending, ok, err := pair.store.Orch().CronJobPending(job.ID); err != nil || ok {
+		t.Errorf("pending = %+v, %v, %v; want cleared after completion", pending, ok, err)
+	}
+}
+
+type failingPreAdmissionRoutine struct{}
+
+func (failingPreAdmissionRoutine) Name() string            { return "pre-admission-fail" }
+func (failingPreAdmissionRoutine) Owner() string           { return "test" }
+func (failingPreAdmissionRoutine) Description() string     { return "test pre-admission mapping" }
+func (failingPreAdmissionRoutine) Args() []routine.ArgSpec { return nil }
+func (failingPreAdmissionRoutine) Run(_ context.Context, env routine.Env, _ map[string]any) (string, error) {
+	if err := env.PersistSession("ses_pre"); err != nil {
+		return "", err
+	}
+	session, ok, err := env.Store.Orch().GetSessionByThread(env.Thread)
+	if err != nil || !ok || session.OpenCodeSessionID != "ses_pre" {
+		return "", errors.New("pre-admission session mapping was not persisted")
+	}
+	return "", errors.New("admission rejected")
+}
+
+// TestRoutineRunReservationReleasesOnPreAdmissionFailure ensures the run
+// generation fences the pre-admission mapping write and is cleared when the
+// routine ends before admission.
+func TestRoutineRunReservationReleasesOnPreAdmissionFailure(t *testing.T) {
+	reg, ws, now := setupCron(t)
+	addJob(t, ws, orch.CronJob{
+		Title: "pre-fail", Kind: "routine", Spec: "@every 1h", Routine: "pre-admission-fail",
+		Enabled: true, CreatedAt: now, Meta: "{}",
+	})
+	routines := routine.NewRegistry()
+	if err := routines.Register(failingPreAdmissionRoutine{}); err != nil {
+		t.Fatalf("Register() error: %v", err)
+	}
+	svc := startTestService(t, reg, routines, &fakeSink{}, &fakeTurn{}, "", now)
+	defer svc.Stop()
+	pair := servicePair(t, svc, "valet")
+	job, err := pair.store.Orch().GetCronJobByTitle("pre-fail")
+	if err != nil {
+		t.Fatalf("GetCronJobByTitle() error: %v", err)
+	}
+	thread := "cron:" + job.ID
+
+	svc.execute(context.Background(), pair, job)
+
+	session, ok, err := pair.store.Orch().GetSessionByThread(thread)
+	if err != nil || !ok || session.OpenCodeSessionID != "ses_pre" {
+		t.Errorf("thread session = %+v, %v, %v; want ses_pre", session, ok, err)
+	}
+	if pending, ok, err := pair.store.Orch().CronJobPending(job.ID); err != nil || ok {
+		t.Errorf("pending = %+v, %v, %v; want reservation cleared", pending, ok, err)
+	}
+}
+
 // TestInboxRouteRecoversAdmittedTurn ensures a route whose synthetic input was
 // already admitted is collected instead of re-admitted.
 func TestInboxRouteRecoversAdmittedTurn(t *testing.T) {

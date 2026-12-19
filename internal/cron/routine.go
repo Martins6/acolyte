@@ -53,6 +53,20 @@ func (s *Service) runRoutine(ctx context.Context, agent registry.Agent, st *stor
 		_ = json.Unmarshal([]byte(job.Meta), &jobMeta)
 	}
 
+	// Reserve a generation before the routine creates or maps a fresh session.
+	// When an older pending run exists, leave it in place: recovery may still
+	// own its output, and this run's mapping writes must wait until its own
+	// admission marker replaces that generation.
+	reservation := ""
+	if _, ok, err := st.Orch().CronJobPending(job.ID); err != nil {
+		return "", "", false, false, "", err
+	} else if !ok {
+		reservation = cronPendingToken()
+		if err := st.Orch().SetCronJobPending(job.ID, "", reservation, "routine-run", s.now()); err != nil {
+			return "", "", false, false, "", err
+		}
+	}
+
 	admitted := false
 	pendingGeneration := ""
 	env := routine.Env{
@@ -63,6 +77,15 @@ func (s *Service) runRoutine(ctx context.Context, agent registry.Agent, st *stor
 		Meta:      jobMeta,
 		Now:       s.now,
 		Store:     st,
+		PersistSession: func(sessionID string) error {
+			if reservation == "" {
+				// An older pending generation owns the row; wait for
+				// OnAdmitted to install our marker before writing the mapping.
+				return nil
+			}
+			_, err := st.Orch().UpsertCronSessionIfPending(job.ID, reservation, thread, sessionID, s.now())
+			return err
+		},
 		OnAdmitted: func(admittedTurn opencode.Admitted) error {
 			// The callback means OpenCode accepted the input even if the marker
 			// write below fails, so the run is never misclassified as
@@ -73,6 +96,12 @@ func (s *Service) runRoutine(ctx context.Context, agent registry.Agent, st *stor
 				return err
 			}
 			pendingGeneration = admittedTurn.InputID
+			// Re-assert the fresh session under our admitted generation so a
+			// recovery pass that won the pre-admission window cannot leave the
+			// mapping on the older session.
+			if _, err := st.Orch().UpsertCronSessionIfPending(job.ID, admittedTurn.InputID, thread, admittedTurn.SessionID, s.now()); err != nil {
+				return err
+			}
 			return nil
 		},
 		OnCollected: func(*opencode.TurnResult) error {
@@ -119,6 +148,12 @@ func (s *Service) runRoutine(ctx context.Context, agent registry.Agent, st *stor
 			s.logJob(st, job, "warn", "routine completed but pending state could not be cleared: "+clearErr.Error())
 		} else if !cleared {
 			s.logJob(st, job, "warn", "routine completed but a newer run owns the pending state")
+		}
+	} else if pendingGeneration == "" && reservation != "" {
+		// The run ended before admission; release only our own reservation.
+		// A false result means an indeterminate admission marker replaced it.
+		if _, clearErr := st.Orch().ClearCronJobPendingIf(job.ID, reservation); clearErr != nil {
+			s.logJob(st, job, "warn", "routine reservation could not be cleared: "+clearErr.Error())
 		}
 	}
 	return out, sessionID, admitted, false, "", err
