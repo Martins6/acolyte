@@ -350,7 +350,7 @@ func TestRoutineKeepsRunPendingAfterTurnCollected(t *testing.T) {
 	}
 }
 
-// fencedSessionRoutine simulates a fresh-session routine (like heartbeat)
+// fencedSessionRoutine simulates a fresh-session routine
 // writing its session mapping in the pre-admission window.
 type fencedSessionRoutine struct{}
 
@@ -2948,6 +2948,33 @@ func TestDispatchIsBoundedByConcurrency(t *testing.T) {
 	}
 	if ran != 2 {
 		t.Errorf("ran jobs = %d, want 2 with drained batches", ran)
+	}
+}
+
+func TestStartRemovesLegacyHeartbeatRoutineJobs(t *testing.T) {
+	reg, ws, now := setupCron(t)
+	addJob(t, ws, orch.CronJob{
+		Title: "heartbeat", Owner: "heartbeat", Kind: "routine", Routine: "heartbeat",
+		RoutineArgs: `{"interval":60}`, Spec: "@every 60m", AgentTarget: "valet",
+		Enabled: true, NextRunAt: &now,
+	})
+	addJob(t, ws, orch.CronJob{
+		Title: "user-heartbeat", Owner: "user", Kind: "prompt", Prompt: "hi",
+		Spec: "@every 1h", AgentTarget: "valet", Enabled: true, NextRunAt: &now,
+	})
+	service := startTestService(t, reg, routine.NewRegistry(), &fakeSink{}, nil, "/bin/sh", now)
+	service.Stop()
+
+	st, err := store.Open(ws)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	if _, err := st.Orch().GetCronJobByTitle("heartbeat"); !errors.Is(err, orch.ErrJobNotFound) {
+		t.Errorf("legacy heartbeat routine job error = %v, want ErrJobNotFound", err)
+	}
+	if _, err := st.Orch().GetCronJobByTitle("user-heartbeat"); err != nil {
+		t.Errorf("user prompt job was deleted: %v", err)
 	}
 }
 

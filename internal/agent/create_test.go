@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/martins6/acolyte/internal/paths"
 	"github.com/martins6/acolyte/internal/registry"
 	"github.com/martins6/acolyte/internal/store"
+	"github.com/martins6/acolyte/internal/store/orch"
 	"github.com/martins6/acolyte/internal/workspace"
 )
 
@@ -40,7 +42,7 @@ func fullTestConfig(t *testing.T) Config {
 		"memory-learn": { "mode": "simple-dreaming", "args": { "days": 3 } },
 		"memory-export": { "mode": "opencode-export" },
 		"communication": { "channels": ["telegram"], "telegram": { "allowed_users": ["@you"] } },
-		"schedule": { "timezone": "UTC", "heartbeat_minutes": 60 }
+		"schedule": { "timezone": "UTC" }
 	}`)
 }
 
@@ -64,7 +66,7 @@ func TestCreateFresh(t *testing.T) {
 		t.Errorf("description = %q", result.Agent.Description)
 	}
 	if len(result.Jobs) != 2 {
-		t.Fatalf("jobs = %v, want dream + heartbeat", result.Jobs)
+		t.Fatalf("jobs = %v, want dream + daily-check-in", result.Jobs)
 	}
 
 	for _, name := range []string{
@@ -118,8 +120,11 @@ func TestCreateFresh(t *testing.T) {
 			t.Errorf("job %s is disabled", job.Title)
 		}
 	}
-	if !seen["dream"] || !seen["heartbeat"] {
-		t.Errorf("jobs = %v, want dream + heartbeat", seen)
+	if !seen["dream"] || !seen["daily-check-in"] {
+		t.Errorf("jobs = %v, want dream + daily-check-in", seen)
+	}
+	if seen["heartbeat"] {
+		t.Error("heartbeat job was created")
 	}
 
 	for _, key := range []string{"schedule.timezone", "memory.load", "memory.access", "memory.learn", "memory.export"} {
@@ -285,8 +290,8 @@ func TestCreateDreamJobArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create() error: %v", err)
 	}
-	if len(result.Jobs) != 1 || result.Jobs[0].Title != "dream" {
-		t.Fatalf("jobs = %+v, want dream", result.Jobs)
+	if result.Jobs[0].Title != "dream" {
+		t.Fatalf("jobs = %+v, want dream first", result.Jobs)
 	}
 	if result.Jobs[0].Spec != "@every 96h" {
 		t.Errorf("spec = %q, want @every 96h", result.Jobs[0].Spec)
@@ -313,15 +318,28 @@ func TestCreateDreamJobArgs(t *testing.T) {
 	}
 }
 
-func TestCreateHeartbeatJobArgs(t *testing.T) {
+func TestCreateDefaultDailyCheckIn(t *testing.T) {
 	_, ws := setup(t)
-	cfg := createTestConfig(t, `{"schedule": {"timezone": "UTC", "heartbeat_minutes": 30}}`)
+	cfg := createTestConfig(t, `{}`)
 	result, err := Create(context.Background(), CreateOptions{Name: "valet", Workspace: ws, Config: cfg})
 	if err != nil {
 		t.Fatalf("Create() error: %v", err)
 	}
-	if len(result.Jobs) != 1 || result.Jobs[0].Spec != "@every 30m" {
-		t.Fatalf("jobs = %+v, want heartbeat @every 30m", result.Jobs)
+	if len(result.Jobs) != 1 || result.Jobs[0].Title != dailyCheckInTitle {
+		t.Fatalf("jobs = %+v, want daily-check-in", result.Jobs)
+	}
+	if result.Jobs[0].Spec != "0 15 * * *" {
+		t.Errorf("spec = %q, want 0 15 * * *", result.Jobs[0].Spec)
+	}
+	if _, err := os.Stat(filepath.Join(ws, ".acolyte", "HEARTBEAT.md")); !os.IsNotExist(err) {
+		t.Errorf("HEARTBEAT.md scaffold exists: %v", err)
+	}
+	agents, err := os.ReadFile(filepath.Join(ws, "AGENTS.md"))
+	if err != nil {
+		t.Fatalf("read AGENTS.md: %v", err)
+	}
+	if strings.Contains(string(agents), "HEARTBEAT") {
+		t.Errorf("AGENTS.md still references HEARTBEAT.md:\n%s", agents)
 	}
 
 	st, err := store.Open(ws)
@@ -329,12 +347,114 @@ func TestCreateHeartbeatJobArgs(t *testing.T) {
 		t.Fatalf("open store: %v", err)
 	}
 	defer st.Close()
-	job, err := st.Orch().GetCronJobByTitle("heartbeat")
+	job, err := st.Orch().GetCronJobByTitle(dailyCheckInTitle)
 	if err != nil {
 		t.Fatalf("GetCronJobByTitle() error: %v", err)
 	}
-	if job.Owner != "heartbeat" || job.Routine != "heartbeat" {
+	if job.Owner != "user" || job.Kind != "prompt" || job.Spec != "0 15 * * *" || !job.Enabled {
 		t.Errorf("job = %+v", job)
+	}
+	if job.Timezone != localTimezone() {
+		t.Errorf("job timezone = %q, want local timezone %q", job.Timezone, localTimezone())
+	}
+	if _, err := time.LoadLocation(job.Timezone); err != nil {
+		t.Errorf("job timezone %q is not valid IANA: %v", job.Timezone, err)
+	}
+	if job.NextRunAt == nil {
+		t.Fatal("next_run_at is nil")
+	}
+	next := job.NextRunAt.In(time.Local)
+	if job.Timezone == "UTC" {
+		next = job.NextRunAt.UTC()
+	} else if loc, locErr := time.LoadLocation(job.Timezone); locErr == nil {
+		next = job.NextRunAt.In(loc)
+	}
+	if next.Hour() != 15 || next.Minute() != 0 {
+		t.Errorf("next run = %s, want local 15:00", next)
+	}
+	for _, want := range []string{"24 hours", "do nothing", "notify-user", "explicit confirmation", "automations"} {
+		if !strings.Contains(job.Prompt, want) {
+			t.Errorf("daily prompt missing %q:\n%s", want, job.Prompt)
+		}
+	}
+	var meta struct {
+		OnSuccess string `json:"on_success"`
+		OnFailure string `json:"on_failure"`
+	}
+	if err := json.Unmarshal([]byte(job.Meta), &meta); err != nil {
+		t.Fatalf("parse job meta: %v", err)
+	}
+	if meta.OnSuccess != "log" || meta.OnFailure != "notify-user" {
+		t.Errorf("meta = %+v, want on_success log", meta)
+	}
+}
+
+func TestCreateDailyCheckInUsesConfiguredTimezone(t *testing.T) {
+	_, ws := setup(t)
+	cfg := createTestConfig(t, `{"schedule": {"timezone": "America/Sao_Paulo"}}`)
+	if _, err := Create(context.Background(), CreateOptions{Name: "valet", Workspace: ws, Config: cfg}); err != nil {
+		t.Fatalf("Create() error: %v", err)
+	}
+	st, err := store.Open(ws)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	job, err := st.Orch().GetCronJobByTitle(dailyCheckInTitle)
+	if err != nil {
+		t.Fatalf("GetCronJobByTitle() error: %v", err)
+	}
+	if job.Timezone != "America/Sao_Paulo" {
+		t.Errorf("timezone = %q, want America/Sao_Paulo", job.Timezone)
+	}
+	loc, err := time.LoadLocation("America/Sao_Paulo")
+	if err != nil {
+		t.Fatalf("load location: %v", err)
+	}
+	if job.NextRunAt == nil || job.NextRunAt.In(loc).Hour() != 15 || job.NextRunAt.In(loc).Minute() != 0 {
+		t.Errorf("next_run_at = %v, want 15:00 America/Sao_Paulo", job.NextRunAt)
+	}
+}
+
+func TestCreateCleansLegacyHeartbeatJobAndKeepsNotes(t *testing.T) {
+	_, ws := setup(t)
+	cfg := createTestConfig(t, `{}`)
+	if _, err := Create(context.Background(), CreateOptions{Name: "valet", Workspace: ws, Config: cfg}); err != nil {
+		t.Fatalf("Create(first) error: %v", err)
+	}
+	notesPath := filepath.Join(ws, ".acolyte", "HEARTBEAT.md")
+	if err := os.WriteFile(notesPath, []byte("# my own notes\n"), 0644); err != nil {
+		t.Fatalf("write HEARTBEAT.md: %v", err)
+	}
+	st, err := store.Open(ws)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	next := time.Now().UTC().Add(time.Hour)
+	if err := st.Orch().AddCronJob(orch.CronJob{
+		Title: "heartbeat", Owner: "heartbeat", Kind: "routine", Routine: "heartbeat",
+		RoutineArgs: `{"interval":60}`, Spec: "@every 60m", AgentTarget: "valet",
+		Timezone: "UTC", Enabled: true, NextRunAt: &next,
+	}); err != nil {
+		t.Fatalf("add legacy heartbeat: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	if _, err := Create(context.Background(), CreateOptions{Name: "valet", Workspace: ws, Config: cfg}); err != nil {
+		t.Fatalf("Create(adopt) error: %v", err)
+	}
+	st, err = store.Open(ws)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	defer st.Close()
+	if _, err := st.Orch().GetCronJobByTitle("heartbeat"); err == nil {
+		t.Fatal("legacy heartbeat job still exists after adoption")
+	}
+	if raw, err := os.ReadFile(notesPath); err != nil || string(raw) != "# my own notes\n" {
+		t.Errorf("HEARTBEAT.md = %q, %v; want user notes untouched", raw, err)
 	}
 }
 
@@ -358,7 +478,7 @@ func TestCreateAdoptKeepsStoredBoardMode(t *testing.T) {
 	if err := st.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
-	changes, err := workspace.PlanBoardArtifacts(ws, false, false)
+	changes, err := workspace.PlanBoardArtifacts(ws, false)
 	if err != nil {
 		t.Fatalf("PlanBoardArtifacts(disable) error: %v", err)
 	}
@@ -435,7 +555,7 @@ func TestCreateAdoptKeepsExistingJobs(t *testing.T) {
 	_, ws := setup(t)
 	cfg := createTestConfig(t, `{
 		"memory-learn": { "mode": "simple-dreaming", "args": { "days": 3 } },
-		"schedule": { "timezone": "UTC", "heartbeat_minutes": 60 }
+		"schedule": { "timezone": "UTC" }
 	}`)
 	first, err := Create(context.Background(), CreateOptions{Name: "valet", Workspace: ws, Config: cfg})
 	if err != nil {
@@ -613,7 +733,7 @@ func TestCreateAdoptPreservesExistingJobSettings(t *testing.T) {
 	_, ws := setup(t)
 	first := createTestConfig(t, `{
 		"memory-learn": { "mode": "simple-dreaming", "args": { "days": 5 } },
-		"schedule": { "timezone": "America/Sao_Paulo", "heartbeat_minutes": 30 }
+		"schedule": { "timezone": "America/Sao_Paulo" }
 	}`)
 	if _, err := Create(context.Background(), CreateOptions{Name: "valet", Workspace: ws, Config: first}); err != nil {
 		t.Fatalf("Create(first) error: %v", err)
@@ -634,7 +754,7 @@ func TestCreateAdoptPreservesExistingJobSettings(t *testing.T) {
 
 	second := createTestConfig(t, `{
 		"memory-learn": { "mode": "simple-dreaming", "args": { "days": 3 } },
-		"schedule": { "timezone": "UTC", "heartbeat_minutes": 60 }
+		"schedule": { "timezone": "UTC" }
 	}`)
 	result, err := Create(context.Background(), CreateOptions{Name: "valet", Workspace: ws, Config: second})
 	if err != nil {
@@ -673,10 +793,25 @@ func TestCreateAdoptUsesPreservedTimezoneForNewJob(t *testing.T) {
 	if _, err := Create(context.Background(), CreateOptions{Name: "valet", Workspace: ws, Config: first}); err != nil {
 		t.Fatalf("Create(first) error: %v", err)
 	}
+	// Remove the setting and daily job so adoption must derive the timezone
+	// from the preserved dream job and re-create the daily job.
+	st, err := store.Open(ws)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if err := st.Orch().DeleteSetting("schedule.timezone"); err != nil {
+		t.Fatalf("delete timezone setting: %v", err)
+	}
+	if err := st.Orch().DeleteCronJob(dailyCheckInTitle); err != nil {
+		t.Fatalf("delete daily job: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
 
 	second := createTestConfig(t, `{
 		"memory-learn": { "mode": "simple-dreaming", "args": { "days": 3 } },
-		"schedule": { "timezone": "UTC", "heartbeat_minutes": 60 }
+		"schedule": { "timezone": "UTC" }
 	}`)
 	result, err := Create(context.Background(), CreateOptions{Name: "valet", Workspace: ws, Config: second})
 	if err != nil {
@@ -684,25 +819,25 @@ func TestCreateAdoptUsesPreservedTimezoneForNewJob(t *testing.T) {
 	}
 	inserted := false
 	for _, job := range result.Jobs {
-		if job.Title == "heartbeat" && job.Inserted {
+		if job.Title == dailyCheckInTitle && job.Inserted {
 			inserted = true
 		}
 	}
 	if !inserted {
-		t.Fatalf("heartbeat was not inserted: %+v", result.Jobs)
+		t.Fatalf("daily check-in was not inserted: %+v", result.Jobs)
 	}
 
-	st, err := store.Open(ws)
+	st, err = store.Open(ws)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
 	defer st.Close()
-	job, err := st.Orch().GetCronJobByTitle("heartbeat")
+	job, err := st.Orch().GetCronJobByTitle(dailyCheckInTitle)
 	if err != nil {
-		t.Fatalf("get heartbeat: %v", err)
+		t.Fatalf("get daily check-in: %v", err)
 	}
 	if job.Timezone != "America/Sao_Paulo" {
-		t.Errorf("heartbeat timezone = %q, want the preserved job timezone", job.Timezone)
+		t.Errorf("daily timezone = %q, want the preserved job timezone America/Sao_Paulo", job.Timezone)
 	}
 }
 
@@ -715,30 +850,40 @@ func TestCreateAdoptUsesExistingTimezoneSetting(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Create(first) error: %v", err)
 	}
-
-	result, err := Create(context.Background(), CreateOptions{
-		Name:      "valet",
-		Workspace: ws,
-		Config:    createTestConfig(t, `{"schedule": {"timezone": "America/Sao_Paulo", "heartbeat_minutes": 60}}`),
-	})
-	if err != nil {
-		t.Fatalf("Create(second) error: %v", err)
-	}
-	if len(result.Jobs) != 1 || result.Jobs[0].Title != "heartbeat" || !result.Jobs[0].Inserted {
-		t.Fatalf("jobs = %+v, want inserted heartbeat", result.Jobs)
-	}
-
 	st, err := store.Open(ws)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	defer st.Close()
-	job, err := st.Orch().GetCronJobByTitle("heartbeat")
+	if err := st.Orch().DeleteCronJob(dailyCheckInTitle); err != nil {
+		t.Fatalf("delete daily job: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	result, err := Create(context.Background(), CreateOptions{
+		Name:      "valet",
+		Workspace: ws,
+		Config:    createTestConfig(t, `{"schedule": {"timezone": "America/Sao_Paulo"}}`),
+	})
 	if err != nil {
-		t.Fatalf("get heartbeat: %v", err)
+		t.Fatalf("Create(second) error: %v", err)
+	}
+	if len(result.Jobs) != 1 || result.Jobs[0].Title != dailyCheckInTitle || !result.Jobs[0].Inserted {
+		t.Fatalf("jobs = %+v, want inserted daily check-in", result.Jobs)
+	}
+
+	st, err = store.Open(ws)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	job, err := st.Orch().GetCronJobByTitle(dailyCheckInTitle)
+	if err != nil {
+		t.Fatalf("get daily check-in: %v", err)
 	}
 	if job.Timezone != "UTC" {
-		t.Errorf("heartbeat timezone = %q, want the existing setting UTC", job.Timezone)
+		t.Errorf("daily timezone = %q, want the existing setting UTC", job.Timezone)
 	}
 	setting, ok, err := st.Orch().GetSetting("schedule.timezone")
 	if err != nil || !ok || setting != "UTC" {
@@ -844,8 +989,8 @@ func TestCreateNoScheduling(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create() error: %v", err)
 	}
-	if len(result.Jobs) != 0 {
-		t.Errorf("jobs = %v, want none", result.Jobs)
+	if len(result.Jobs) != 1 || result.Jobs[0].Title != dailyCheckInTitle {
+		t.Errorf("jobs = %v, want only daily-check-in", result.Jobs)
 	}
 
 	st, err := store.Open(ws)
@@ -853,8 +998,8 @@ func TestCreateNoScheduling(t *testing.T) {
 		t.Fatalf("open store: %v", err)
 	}
 	defer st.Close()
-	if jobs, err := st.Orch().ListCronJobs(); err != nil || len(jobs) != 0 {
-		t.Errorf("stored jobs = %v, %v; want none", jobs, err)
+	if jobs, err := st.Orch().ListCronJobs(); err != nil || len(jobs) != 1 {
+		t.Errorf("stored jobs = %v, %v; want only daily-check-in", jobs, err)
 	}
 	if _, ok, err := st.Orch().GetSetting("schedule.timezone"); err != nil || ok {
 		t.Errorf("timezone setting = ok:%v err:%v, want absent", ok, err)
@@ -877,7 +1022,7 @@ func TestCreateRejectsLegacyWorkspace(t *testing.T) {
 
 func TestCreateBoardSkill(t *testing.T) {
 	_, ws := setup(t)
-	cfg := createTestConfig(t, `{"communication":{"board":{"mode":"skill","args":{"heartbeat":true}}}}`)
+	cfg := createTestConfig(t, `{"communication":{"board":{"mode":"skill"}}}`)
 	if _, err := Create(context.Background(), CreateOptions{
 		Name:      "valet",
 		Workspace: ws,
@@ -907,12 +1052,8 @@ func TestCreateBoardSkill(t *testing.T) {
 	if !strings.Contains(string(config), "acolyte:board") {
 		t.Errorf("CONFIG.md = %q", config)
 	}
-	heartbeat, err := os.ReadFile(filepath.Join(ws, ".acolyte", "HEARTBEAT.md"))
-	if err != nil {
-		t.Fatalf("read HEARTBEAT.md: %v", err)
-	}
-	if !strings.Contains(string(heartbeat), "acolyte:board") || !strings.Contains(string(heartbeat), "notify-user") {
-		t.Errorf("HEARTBEAT.md = %q", heartbeat)
+	if _, err := os.Stat(filepath.Join(ws, ".acolyte", "HEARTBEAT.md")); !os.IsNotExist(err) {
+		t.Errorf("HEARTBEAT.md scaffold created: %v", err)
 	}
 
 	st, err := store.Open(ws)

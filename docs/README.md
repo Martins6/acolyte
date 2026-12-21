@@ -75,13 +75,16 @@ another agent (extract + index, and/or replay its sessions).
 | --- | ---- | -------- | ------- | --- |
 | `communication.channels` | string[] | `telegram` | Enabled channels. | [`telegram.md`](communication/telegram.md) |
 | `communication.telegram.allowed_users` | string[] | — | Allowed Telegram users (non-secret). | [`telegram.md`](communication/telegram.md) |
-| `communication.board` | `{mode,args}` \| null | — | Internal board awareness: `{"mode":"skill"\|"disable","args":{"heartbeat":bool}}`. Default `disable`. | [`board.md`](communication/board.md) |
+| `communication.board` | `{mode}` \| null | — | Internal board awareness: `{"mode":"skill"\|"disable"}`. Default `disable`. | [`board.md`](communication/board.md) |
 
-### Schedule / heartbeat — [`orchestrator/README.md`](orchestrator/README.md)
+### Schedule — [`orchestrator/README.md`](orchestrator/README.md)
 | Key | Type | Default | Meaning | Doc |
 | --- | ---- | ------- | ------- | --- |
-| `schedule.timezone` | string (IANA) | — | Timezone for cron + heartbeat. | [`cron.md`](orchestrator/cron.md) |
-| `schedule.heartbeat_minutes` | int | `0` (disabled) | Heartbeat interval in minutes; `0` disables. | [`heartbeat.md`](orchestrator/heartbeat.md) |
+| `schedule.timezone` | string (IANA) | — | Timezone for cron jobs. When unset, the default daily job captures the local system timezone at creation. | [`cron.md`](orchestrator/cron.md) |
+
+Every new agent also gets one ordinary daily check-in prompt cron job (`daily-check-in`, `0 15 * * *`)
+that reviews the last 24 hours, errs on silence, and only messages the user to ask before acting.
+Users can add more automations with `acolyte cron`.
 
 ### Example
 
@@ -92,7 +95,7 @@ acolyte new --name valet --workspace-folder ~/agents/valet --config '{
   "memory-learn":  { "mode": "simple-dreaming", "args": { "days": 3 } },
   "memory-export": { "mode": "opencode-export", "args": {} },
   "communication": { "channels": ["telegram"], "telegram": { "allowed_users": ["@you"] }, "board": { "mode": "skill" } },
-  "schedule": { "timezone": "America/Sao_Paulo", "heartbeat_minutes": 60 }
+  "schedule": { "timezone": "America/Sao_Paulo" }
 }'
 ```
 
@@ -110,8 +113,8 @@ acolyte config <agent> get|set|edit|env
 
 `<agent>` is an agent name or a workspace path. `get` prints the effective config as JSON in the
 exact `--config` shape above (engine from `opencode.jsonc`, identity from the registry, comm
-settings from `comm_tg_settings`, schedule/memory from `orch_settings` + the dream/heartbeat
-jobs). `edit` opens `<workspace>/opencode.jsonc` in `$EDITOR` (fallback `vi`) and re-validates it
+settings from `comm_tg_settings`, schedule/memory from `orch_settings` + the dream job).
+`edit` opens `<workspace>/opencode.jsonc` in `$EDITOR` (fallback `vi`) and re-validates it
 as JSONC with sane `model`/`default_agent` values — an invalid edit is rolled back. `env [KEY]`
 reports secret provenance (`CONFIG-<KEY>:<source>`, masked values) from the same layering the
 daemon uses.
@@ -126,9 +129,8 @@ does not own:
 | `engine.agent` | `build`, `plan`, or a defined agent id | `opencode.jsonc` `"default_agent"` (no prompts are invented) |
 | `communication.channels` | JSON array (v0: `telegram` only; `[]` disables) | `comm_tg_settings.channels` |
 | `communication.telegram.allowed_users` | JSON array or comma-separated | normalized to a deduped JSON array |
-| `communication.board` | `{"mode":"skill"\|"disable","args":{"heartbeat":bool}}` or `null` | `orch_settings` + board skill/AGENTS/CONFIG/HEARTBEAT artifacts |
-| `schedule.timezone` | IANA name | `orch_settings` + re-times the dream/heartbeat jobs and their `next_run_at` |
-| `schedule.heartbeat_minutes` | int | `0` removes the `heartbeat` job; `>0` upserts `@every <n>m` with `{"interval":n}` |
+| `communication.board` | `{"mode":"skill"\|"disable"}` or `null` | `orch_settings` + board skill/AGENTS/CONFIG artifacts |
+| `schedule.timezone` | IANA name | `orch_settings` + re-times the dream job and its `next_run_at` |
 | `memory-learn` | `{"mode":"simple-dreaming","args":{"days":N}}` or `null` | `null` removes the `dream` job + `memory.learn`; otherwise upserts `@every <N*24>h` with `{"days":N}` |
 | `memory-load` | `{"mode":"default"}` or `null` | `{"mode":"default"}` ensures `.acolyte/*.md` is present in `opencode.jsonc` `instructions` and stores `memory.load`; `null` removes only that instruction entry and deletes the setting (native baseline) |
 | `memory-access`, `memory-export` | JSON object or `null` | `orch_settings` only (`null` clears the setting) |
@@ -140,7 +142,7 @@ Rules:
 - `--json` makes `get` (one line) and `set` (result object) machine-readable.
 - `opencode.jsonc` writes refuse symlinks and go through temp + rename; comments and unrelated
   keys are preserved.
-- A timezone is required while heartbeat or dream run (same rule as `acolyte new --config`).
+- A timezone is required while dream runs (same rule as `acolyte new --config`).
 
 See [`orchestrator/config.md`](orchestrator/config.md) for the full walkthrough.
 
@@ -175,14 +177,12 @@ them with an argument schema; `acolyte cron routine-list` dumps the catalog as J
 routine turn is headless by construction: its pending forms/permissions are pre-swept and polled by
 the OpenCode client, and an interaction that cannot be settled fails the run instead of blocking.
 
-> Dream and heartbeat are implemented as prompt-guided routines. Dream writes conservatively by
-> default and supports `acolyte cron --dry-run`; heartbeat runs `.acolyte/HEARTBEAT.md` in a fresh
-> session with the agent's normal permissions, so the file decides whether to notify the user.
+> Dream is implemented as a prompt-guided routine. It writes conservatively by default and supports
+> `acolyte cron --dry-run`.
 
 | Routine | Owner | Args | What it does | Doc |
 | ------- | ----- | ---- | ------------ | --- |
 | `dream` | `memory-learn` | `days:int` | Every `days` days, review the last `days` days and conservatively distill persona/skills (direct write; `--dry-run` for proposals). Both phases use a session-scoped permission ruleset: analysis is read-only, writer limited to memory paths. | [`memory-learn/simple-dreaming.md`](memory/memory-learn/simple-dreaming.md) |
-| `heartbeat` | `heartbeat` | `interval:int` | Every `interval` minutes, create a fresh session that runs `.acolyte/HEARTBEAT.md` with the agent's normal tools and permissions. | [`heartbeat.md`](orchestrator/heartbeat.md) |
 
 `acolyte cron routine-list` output shape (per routine):
 
@@ -231,7 +231,6 @@ docs/
     ├── daemon.md                   ← per-agent adapters, routing, inspect/attach
     ├── cron.md                     ← shared cron service (shell + headless agent jobs)
     ├── config.md                   ← `acolyte config` runtime capability updates
-    ├── heartbeat.md                ← the cron routine that runs HEARTBEAT.md
     ├── autostart.md                ← running always-on (macOS/Linux)
     └── merge-policy.md             ← merge-red policy + stop-on-red trigger
 ```

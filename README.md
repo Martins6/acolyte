@@ -42,9 +42,13 @@ Or follow along to manually set up:
      "engine": { "model": "opencode-go/deepseek-v4.1-flash" },
      "memory-learn": { "mode": "simple-dreaming", "args": { "days": 3 } },
      "communication": { "channels": ["telegram"], "telegram": { "allowed_users": ["@you"] } },
-     "schedule": { "timezone": "America/Sao_Paulo", "heartbeat_minutes": 60 }
+     "schedule": { "timezone": "America/Sao_Paulo" }
    }'
    ```
+
+   Every new agent gets one default daily check-in prompt job at 15:00: it reviews the last 24
+   hours, stays silent when nothing is interesting, and only messages you to ask before acting.
+   Add more automations with `acolyte cron` or by asking the agent.
 
    Acolyte is composed of 4 plug-and-play modules:
 

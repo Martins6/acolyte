@@ -78,7 +78,6 @@ func ScaffoldAgent(workspace string, opts AgentOptions) error {
 		".acolyte/TOOLS.md":              agentToolsContent,
 		".acolyte/USER.md":               agentUserContent,
 		".acolyte/WORKSPACE.md":          agentWorkspaceContent,
-		".acolyte/HEARTBEAT.md":          agentHeartbeatContent,
 		".opencode/tools/send_image.ts":  agentSendImageTool,
 		".opencode/tools/board_read.ts":  agentBoardReadTool,
 		".opencode/tools/board_reply.ts": agentBoardReplyTool,

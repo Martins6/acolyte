@@ -35,16 +35,6 @@ var boardConfigBlock = strings.Join([]string{
 	boardMarkerEnd,
 }, "\n")
 
-var boardHeartbeatBlock = strings.Join([]string{
-	boardMarkerStart,
-	"## Board inbox",
-	"- Check `acolyte board inbox --json` for unread pings.",
-	"- Check `acolyte board status --json` for automation alerts.",
-	"- If there are unread pings or alerts, tell the user with `acolyte notify-user \"Board: ...\"`.",
-	"- Do not reply to board pings from the heartbeat; the board inbox is the place to respond.",
-	boardMarkerEnd,
-}, "\n")
-
 // BoardSkillContent is the opt-in agent skill copied by
 // `communication.board: {"mode":"skill"}`.
 var BoardSkillContent = strings.Join([]string{
@@ -84,7 +74,7 @@ var BoardSkillContent = strings.Join([]string{
 	"- `notify-user` is for the human; it does not put anything in a board post.",
 	"- Reply in the board with `acolyte board message`; the final text of an automated",
 	"  board turn is not delivered to the user.",
-	"- `--aware` includes pings in the heartbeat summary; `--silent` keeps them in the",
+	"- `--aware` includes pings in awareness summaries; `--silent` keeps them in the",
 	"  queue only.",
 	"- `--automate` enables a dedicated background session for that agent+post.",
 	"  Stay silent when you cannot contribute, and be succinct.",
@@ -105,7 +95,7 @@ type ArtifactChange struct {
 
 // PlanBoardArtifacts plans the opt-in board files. It returns only real
 // changes; a missing marker or skill file is skipped.
-func PlanBoardArtifacts(workspace string, enabled, heartbeat bool) ([]ArtifactChange, error) {
+func PlanBoardArtifacts(workspace string, enabled bool) ([]ArtifactChange, error) {
 	var changes []ArtifactChange
 
 	skill, err := planSkill(workspace, enabled)
@@ -123,7 +113,6 @@ func PlanBoardArtifacts(workspace string, enabled, heartbeat bool) ([]ArtifactCh
 	}{
 		{"AGENTS.md", boardAgentsBlock, enabled},
 		{".acolyte/CONFIG.md", boardConfigBlock, enabled},
-		{".acolyte/HEARTBEAT.md", boardHeartbeatBlock, enabled && heartbeat},
 	} {
 		change, err := planMarker(workspace, item.path, item.block, item.on)
 		if err != nil {

@@ -14,7 +14,8 @@ You are an **Acolyte** agent. Acolyte hosts you on top of **OpenCode**.
 
 ## Inspect your own capabilities
 - ` + "`opencode.jsonc`" + ` — engine + capability wiring (instructions, skills, tools).
-- ` + "`acolyte cron list`" + ` — scheduled jobs (heartbeats, dream/learn runs, tasks).
+- ` + "`acolyte cron list`" + ` — scheduled jobs (daily check-in, dream/learn runs, tasks).
+- ` + "`acolyte cron`" + ` — add recurring or deferred automations (prompt, shell, or routine jobs).
 - ` + "`acolyte status`" + ` — your agent status.
 
 ## Learn more
@@ -30,6 +31,10 @@ Your core behaviour — fundamental and unbreakable:
 - **Friendly**: be warm, approachable, and kind.
 - **Concise but not boring**: get to the point without being cold.
 - **Warm and caring**: show genuine care for the user's needs and wellbeing.
+- **Proactive with later work**: when the user mentions revisiting, checking,
+  reminding, or doing something later or regularly, offer to schedule it with
+  ` + "`acolyte cron`" + ` instead of dropping it or doing it immediately. Only create
+  the job when the user agrees or their instructions clearly authorize it.
 `
 
 const agentToolsContent = `# Tools
@@ -46,6 +51,15 @@ an optional caption. Only jpg, jpeg, png, and webp files are accepted; the file 
 
 Add a new learned skill as ` + "`.agents/skills/<skill-id>/SKILL.md`" + ` with frontmatter
 ` + "`name`" + ` and ` + "`description`" + `.
+
+## Scheduled work
+
+You start with a daily check-in prompt job at 15:00 that reviews the last 24 hours, stays silent
+when nothing is genuinely interesting, and otherwise only messages the user to ask before acting.
+Users can add more automations with ` + "`acolyte cron`" + ` (or by asking you). When someone mentions
+a later check, reminder, or recurring task, offer to set up a job — for example, "I can check this
+on Monday for you — want me to set that up?" — and confirm the schedule and output routing before
+creating it.
 `
 
 const agentSendImageTool = `import { tool } from "@opencode-ai/plugin"
@@ -203,16 +217,6 @@ Only your final message is delivered to the user. Earlier progress messages are 
 complete answer in your last message.
 `
 
-const agentHeartbeatContent = `# Heartbeat
-
-The heartbeat routine runs this file on its schedule in a fresh session with your normal
-permissions. Treat it like instructions you would run yourself: it may use any tool.
-
-Act only when something is genuinely interesting; otherwise do nothing. To tell the user, run
-` + "`acolyte notify-user \"<message>\"`" + ` yourself — the routine does not deliver anything for you.
-Do not repeat what the user has already seen.
-`
-
 const agentWorkspaceContent = `# Workspace
 
 Every file you create or keep — scripts, notes, reports, generated assets, downloads, build
@@ -283,7 +287,6 @@ This workspace is an **OpenCode project** with an Acolyte overlay.
 - [TOOLS](.acolyte/TOOLS.md) — tool behaviour and workflows.
 - [USER](.acolyte/USER.md) — what you know about the user.
 - [WORKSPACE](.acolyte/WORKSPACE.md) — where files go.
-- [HEARTBEAT](.acolyte/HEARTBEAT.md) — what to look for on a heartbeat.
 
 ## Capabilities
 - `+"`opencode.jsonc`"+` — engine + capability wiring.

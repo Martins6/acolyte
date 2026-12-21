@@ -43,7 +43,7 @@ serves all registered agents**; per-agent isolation hardening is deferred
   Documented in `docs/`, applied at `acolyte new` as concrete OpenCode + cron artifacts.
 - **Envelope** — the universal message type between Communication and Orchestrator (§7).
 - **Turn** — one inbound envelope in → zero-or-more outbound envelopes out.
-- **Persona** — the `.acolyte/{CONFIG,SOUL,TOOLS,USER,WORKSPACE,HEARTBEAT}.md` bundle (who the agent is).
+- **Persona** — the `.acolyte/{CONFIG,SOUL,TOOLS,USER,WORKSPACE}.md` bundle (who the agent is).
 - **Skill** — a learned capability under `.agents/skills/` (an OpenCode skill).
 - **Cron service** — an Orchestrator service any module registers jobs with; all visible via
   `acolyte cron list` (§10).
@@ -67,8 +67,7 @@ The folder _is_ the contract. It is an **OpenCode project** (left) + an **Acolyt
 │   ├── SOUL.md                       #   core behaviour / unbreakable traits
 │   ├── TOOLS.md                      #   tool behaviour + workflows (skills add more)
 │   ├── USER.md                       #   user profile memory
-│   ├── WORKSPACE.md                  #   where files go (projects/, temp, root rules)
-│   └── HEARTBEAT.md                  #   "what to look for and do every N minutes"
+│   └── WORKSPACE.md                  #   where files go (projects/, temp, root rules)
 │
 ├── projects/                         # ACOLYTE work products: one folder per unit of work
 ├── .agents/skills/                   # OPENCODE-native skill source (learned skills)
@@ -98,7 +97,7 @@ and the **`acolyte` CLI** (plus `CONFIG.md` for orientation).
 | Info                                                                   | Lives in                                                       | Agent sees it via                                                                |
 | ---------------------------------------------------------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------- |
 | Engine + capability wiring (instructions, skills, tools, model, agent) | `opencode.jsonc`                                               | reads `opencode.jsonc`                                                           |
-| Scheduled capabilities (heartbeat, dream/learn runs, tasks)            | cron jobs                                                      | `acolyte cron list`                                                              |
+| Scheduled capabilities (daily check-in, dream/learn runs, tasks)        | cron jobs                                                      | `acolyte cron list`                                                              |
 | Identity (name, description), comms settings (channels, allowed users, board) | registry / agent DB                                    | `acolyte status` (identity/activity), `acolyte config <agent> get` (full config) |
 | Persona / self-description                                             | `.acolyte/*.md`                                                | loaded into context (memory-load)                                                |
 | Secrets (bot token, API keys)                                          | `$ACOLYTE_HOME/.env` (global) + `<workspace>/.env` (per-agent) + `--env`/`--env-file` overrides | never in-repo; `acolyte config <agent> env [KEY]` reports the winning layer              |
@@ -126,7 +125,7 @@ them as concrete artifacts (opencode.jsonc entries, skills, cron jobs, persona).
 can afterwards be changed in place with **`acolyte config <agent> get|set|edit`** (§10.5): each
 `set` is validated before anything is written, supports `--dry-run` diffs, and mutates the same
 artifacts `acolyte new` wrote (targeted `opencode.jsonc` edits, registry, store settings, and the
-dream/heartbeat jobs). Keys outside that surface (new memory modes, new channel adapters) still
+dream job). Keys outside that surface (new memory modes, new channel adapters) still
 require re-running a capability step — see [#113](https://github.com/Martins6/acolyte/issues/113).
 
 **Identity note / tradeoff:** because there's no per-folder config, `name`/`description` live in the
@@ -167,7 +166,7 @@ debugging.
 **Why the API (external events are first-class — no faking the user):**
 
 - **`synthetic` inputs + the session inbox.** A background/external event — a cron "you've got mail"
-  notification, a heartbeat, an inbound message, a learning pass — is admitted to the session
+  notification, a scheduled check-in, an inbound message, a learning pass — is admitted to the session
   **inbox** as a `synthetic` input (`type: "synthetic"`) with a `description` ("Notification: new
   mail") and `metadata` (structured source). It is delivered via `queue` (at the next idle) or `steer`
   (interrupt now). Real user messages use `session.prompt`. So external events are perceived as
@@ -299,7 +298,7 @@ it produces**, documented in `docs/memory/…`.
   session; every run records a `mem_dreams` audit row (sessions scanned, skills created, dry-run,
   changed paths). `acolyte cron --dry-run` makes the same prompt proposal-only. Both model phases run
   under a **session-scoped OpenCode permission ruleset** (`PATCH /api/session/{id}`): the analysis
-  phase is read-only, and the writer phase can edit only `.acolyte/*.md` (never `HEARTBEAT.md` or `WORKSPACE.md`) or
+  phase is read-only, and the writer phase can edit only `.acolyte/*.md` (never `WORKSPACE.md` or a legacy `HEARTBEAT.md`) or
   `.agents/skills/<id>/SKILL.md`. Edit and shell are denied everywhere else (including
   `external_directory`), so a prompt-injected phase cannot write outside the memory roots or replace
   a root with a symlink; the post-turn snapshot remains as a second, policy-level check.
@@ -355,7 +354,7 @@ The **Envelope** is the single message type between Communication and Orchestrat
 {
   "id": "uuid",
   "direction": "in" | "out",
-  "channel": "telegram" | "cron" | "heartbeat" | "agent-board" | "agent-mail" | "agent-im" | "agent-post",
+  "channel": "telegram" | "cron" | "agent-board" | "agent-mail" | "agent-im" | "agent-post",
   "thread": "telegram:123456789",       // conversation key → maps to an OpenCode session
   "from": { "kind": "user"|"agent"|"system", "id": "...", "name": "..." },
   "to":   { "kind": "user"|"agent"|"system", "id": "...", "name": "..." },
@@ -414,7 +413,7 @@ type Communication interface {
 1. **Envelope bus** — inbound sink + outbound send.
 2. **Cron service** — register scheduled jobs (owner-tagged); all listed by `acolyte cron list` (§10).
 3. **Store access** — `.acolyte.sqlite.db`, each module owning namespaced tables (§9).
-4. **Turn engine** — run a prompt through OpenCode (for heartbeat, dream, etc.).
+4. **Turn engine** — run a prompt through OpenCode (for dream, prompt jobs, etc.).
 5. **Identity/registry + status** — name/workspace resolution, `acolyte status`.
 
 Right now the only channel is **Telegram**. New channels (incl. agent-to-agent later) are new
@@ -440,7 +439,7 @@ CREATE TABLE orch_sessions (          -- thread <-> OpenCode session mapping
 CREATE TABLE orch_cron_jobs (         -- §10: shared cron service
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL UNIQUE,         -- human title (unique)
-  owner TEXT,                         -- who registered: user|memory-learn|heartbeat|comm|…
+  owner TEXT,                         -- who registered: user|memory-learn|comm|…
   kind TEXT,                          -- prompt | shell | routine
   spec TEXT,                          -- cron expression (the WHEN)
   prompt TEXT, shell_path TEXT,       -- the WHAT (by kind): prompt text | shell script path
@@ -527,7 +526,7 @@ orchestrator provides the DB handle and migration helper. Modules don't reach in
 
 Every scheduled thing is one row in `orch_cron_jobs`, on two orthogonal axes:
 
-- **`owner`** — _who registered it_ (`user`, `memory-learn`, `heartbeat`, `comm`, …). Attribution +
+- **`owner`** — _who registered it_ (`user`, `memory-learn`, `comm`, …). Attribution +
   management (grouping in `acolyte cron list`; lets a module find its own jobs). Does **not** affect
   execution.
 - **`kind`** — _what runs when it fires_: **`prompt` | `shell` | `routine`**.
@@ -547,24 +546,30 @@ Every scheduled thing is one row in `orch_cron_jobs`, on two orthogonal axes:
 
 ### 10.2 Routines (`routine` kind)
 
-A **routine** is a named, headless behavior registered by a module (e.g. `dream`, `heartbeat`), with a
+A **routine** is a named, headless behavior registered by a module (e.g. `dream`), with a
 declared **arguments schema**. Scheduled as `routine`-kind cron jobs (auto-registered when a
 capability is enabled, or manually via `acolyte cron --routine <name> [--routine-args '<json>']`).
 Routines run in their own cron session; they are not bound to a user session.
 
 - **`acolyte cron routine-list`** → JSON of every registered routine + its arguments (name, type,
   required, default). This is the catalog; it is also documented in `docs/README.md` §routines.
-- Examples: `dream` (owner `memory-learn`, args `{days}`), `heartbeat` (args `{interval}`).
+- Examples: `dream` (owner `memory-learn`, args `{days}`).
 
-### 10.3 Heartbeat (the `heartbeat` routine)
+### 10.3 Default daily check-in (ordinary prompt job)
 
-Runs every `schedule.heartbeat_minutes` minutes. Each fire creates a **fresh session** in the
-agent's workspace, reads **`.acolyte/HEARTBEAT.md`** (a regular file; symlinks are rejected), and
-runs a minimal prompt that identifies the agent and instructs it to execute the file. The turn uses
-the agent's **normal permissions and tools**. The routine does not digest the latest user session,
-does not parse a reply, and does not deliver anything: the agent reaches the user with
-`acolyte notify-user` (or another normal tool) as the file instructs. The routine returns empty so
-cron does not double-notify. See `docs/orchestrator/heartbeat.md`.
+`acolyte new` bakes one ordinary **`prompt`** cron job (`title: daily-check-in`, `owner: user`,
+`0 15 * * *`) in the agent's configured `schedule.timezone` (falling back to the local system
+timezone captured at creation when unset). Its prompt tells the agent to review the last 24 hours
+of conversations/sessions, err on silence (no message, edits, or actions when nothing is genuinely
+interesting), and otherwise only send the user a short, non-repetitive `acolyte notify-user`
+message describing what it found and asking whether to act — never executing, editing, posting, or
+taking action without explicit user confirmation. The message notes that more automations can be
+added; success routing is `log` so no-op model replies are never delivered. Users add more
+automations with `acolyte cron` or by asking the agent, and the default persona/skill bias the agent
+to offer scheduled jobs for deferred or recurring work. The `heartbeat` routine,
+`schedule.heartbeat_minutes`, and `HEARTBEAT.md` scaffold were removed (breaking change); legacy
+heartbeat routine jobs are deleted on adoption or cron startup, and a user-authored
+`.acolyte/HEARTBEAT.md` is left untouched and inert.
 
 ### 10.4 Message primitives
 
@@ -572,7 +577,7 @@ Two ways to move a message (both target an agent/session like the CLI below):
 
 - **`acolyte inbox {text}`** — deliver an **external event** to the **agent** on a session (a
   `synthetic` inbox input). The agent reacts and reaches the user; it shows **in the session**.
-  (= v0 `mail`.) This generalizes the old `acolyte heartbeat "{text}"` — any cron/agent can use it.
+  (= v0 `mail`.) Any cron job or agent can use it.
 - **`acolyte notify-user {text}`** — post a notification to the **user only** (e.g. Telegram). It is
   **never** shown to the agent and **never** appears in the session. (= v0 `notify`.)
   `--media <path>` sends one image (JPEG/PNG/WebP, ≤10 MiB); `--session-id <id>` is optional
@@ -656,16 +661,12 @@ authentication: `--as` is attribution only.
   claims reconcile via the entry marker, and truncated history or a non-empty session inbox
   retains the claim rather than re-admitting. Cap 20 turns, 30s cooldown, skip self-authored entries, pause + `brd_alerts` on
   cap/error.
-- **Config:** `communication.board: {"mode":"skill"|"disable","args":{"heartbeat":bool}}`; default
-  `disable`. `skill` installs `.agents/skills/board/SKILL.md` plus `AGENTS.md`/`.acolyte/CONFIG.md`
-  markers; `args.heartbeat` adds the `.acolyte/HEARTBEAT.md` block. Marker blocks preserve
-  surrounding content, and a locally edited managed skill is never overwritten or deleted (the
-  operation fails instead). On adoption the stored mode wins over the requested one, so artifacts
-  and the setting stay consistent. `disable` is unaware only: invites and pings still work.
-- **Heartbeat:** `args.heartbeat` appends the `.acolyte/HEARTBEAT.md` block, which the heartbeat
-  routine runs like any other instruction in that file, with the agent's normal permissions. The
-  board feature makes no changes to `internal/routine/heartbeat.go`, the cron service, or
-  `routine.Env`.
+- **Config:** `communication.board: {"mode":"skill"|"disable"}`; default `disable`. `skill` installs
+  `.agents/skills/board/SKILL.md` plus `AGENTS.md`/`.acolyte/CONFIG.md` markers. Marker blocks
+  preserve surrounding content, and a locally edited managed skill is never overwritten or deleted
+  (the operation fails instead). On adoption the stored mode wins over the requested one, so
+  artifacts and the setting stay consistent. `disable` is unaware only: invites and pings still
+  work. The old `args.heartbeat` option/`HEARTBEAT.md` block was removed with the heartbeat routine.
 
 ---
 
@@ -689,7 +690,7 @@ You are an **Acolyte** agent. Acolyte hosts you on top of **OpenCode**.
 ## Inspect your own capabilities
 
 - `opencode.jsonc` — engine + capability wiring (instructions, skills, tools).
-- `acolyte cron list` — scheduled jobs (heartbeats, dream/learn runs, tasks).
+- `acolyte cron list` — scheduled jobs (daily check-in, dream/learn runs, tasks).
 - `acolyte status` — your agent status.
 
 ## Learn more
@@ -794,8 +795,8 @@ Telegram msg
 **Every external event = admit a `synthetic` inbox input.** A cron fire (`simple-dreaming`, prompt
 jobs), an inbound message, or a background notification is admitted to the mapped session's **inbox**
 as `type: "synthetic"` (with `description` + `metadata`) and delivered via `queue` (next idle) or
-`steer` (interrupt now). The `heartbeat` routine is the exception: each fire creates a fresh session
-and admits its synthetic routine turn there instead of reusing a mapped session. Real user messages
+`steer` (interrupt now). Routine jobs are session-isolated: each fire creates a fresh session and
+admits its synthetic routine turn there instead of reusing a mapped session. Real user messages
 use `session.prompt`. **Cron** jobs either run a shell command, run a routine, or admit a synthetic
 event; output is routed via Communication.
 
@@ -932,9 +933,10 @@ than re-running it.
     `communication`, `schedule`, `engine`; full key reference in `docs/README.md`.
 16. **`simple-dreaming`** = headless cron job, every `days` days over the last `days` days;
     conservative (write only when super extra clear) + super-compact (§6.3).
-17. **Heartbeat** = the `heartbeat` routine (a `routine`-kind cron job); each fire runs
-    `HEARTBEAT.md` in a fresh session with the agent's normal permissions; errs toward silence;
-    notifications are agent-driven (§10.3).
+17. **Default daily check-in** = one ordinary `prompt` cron job (`daily-check-in`, `0 15 * * *`)
+    baked by `acolyte new` in the configured/captured-local timezone; reviews the last 24h, errs on
+    silence, and only asks the user before acting; success logs, delivery is agent-driven (§10.3).
+    The old heartbeat routine/config/scaffold were removed (breaking change).
 18. **Cron job model** = `owner` × `kind`; kinds **`prompt` | `shell` | `routine`** (renamed from
     `agent`); shell jobs use **`$SHELL`** (not `sh`) (§10.1).
 19. **Routines** = named headless behaviors registered by modules with arg schemas; listed via
@@ -957,10 +959,10 @@ notify-user`** = user-only, never agent, never session (v0 `notify`) (§10.4).
     `acolyte cron --dry-run` make the run proposal-only. Both model phases use a session-scoped
     OpenCode permission ruleset (analysis read-only; writer limited to the memory allowlist), and
     every run records `mem_dreams` with the changed paths (§6.3).
-26. **Heartbeat is a plain cron routine**: a fresh session per fire runs `.acolyte/HEARTBEAT.md`
-    with the agent's normal permissions. There is no `NOTIFY:` parsing and no routine-side
-    delivery; the agent uses `acolyte notify-user` itself, and the routine returns empty so cron
-    does not double-notify (§10.3).
+26. **Heartbeat is removed**: no `heartbeat` routine, `schedule.heartbeat_minutes` setting,
+    `HEARTBEAT.md` scaffold, or board `args.heartbeat` block remains. Legacy heartbeat routine jobs
+    are deleted on adoption or cron startup; a user-authored `.acolyte/HEARTBEAT.md` is left
+    untouched and inert (§10.3).
 27. **The OpenCode V2 contract is pinned** to `2.2.7`: the release's `/openapi.json` is vendored
     under `internal/opencode/contract/`, guarded by a hash + path/schema contract test, and CI
     installs the same version (§5.1, `docs/opencode/v2-contract.md`).

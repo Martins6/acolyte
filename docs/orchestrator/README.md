@@ -10,7 +10,7 @@ turn loop, and provides the shared services every module relies on. It is **fixe
    ([`cron.md`](cron.md)).
 3. **Store access** — one refcounted per-agent store, shared by cron and Communication
    (`<workspace>/.acolyte.sqlite.db`; namespaced tables such as `orch_`, `comm_tg_`).
-4. **Turn engine** — run a prompt through OpenCode (for heartbeat, dream/learn, prompt jobs).
+4. **Turn engine** — run a prompt through OpenCode (for dream/learn, prompt jobs).
 5. **Identity / registry + status** — name↔workspace resolution, `acolyte status`.
 
 ## CLI surface

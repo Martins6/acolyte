@@ -67,9 +67,8 @@ Supported set keys:
   engine.agent                         opencode.jsonc "default_agent" (build, plan, or a defined agent)
   communication.channels               JSON array (v0: telegram only; [] disables channels)
   communication.telegram.allowed_users JSON array or comma-separated list
-  communication.board                  {"mode":"skill"|"disable","args":{"heartbeat":bool}} (default disable)
-  schedule.timezone                    IANA timezone (required while heartbeat/dream run)
-  schedule.heartbeat_minutes           minutes; 0 removes the heartbeat job, >0 upserts it
+  communication.board                  {"mode":"skill"|"disable"} (default disable)
+  schedule.timezone                    IANA timezone (required while dream runs)
   memory-learn                         {"mode":"simple-dreaming","args":{"days":N}} or null
   memory-load                          {"mode":"default"} or null (adds/removes .acolyte/*.md)
   memory-access / memory-export        JSON object or null (store setting only)

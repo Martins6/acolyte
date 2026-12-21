@@ -34,7 +34,6 @@ func TestScaffoldAgent(t *testing.T) {
 		".acolyte/TOOLS.md",
 		".acolyte/USER.md",
 		".acolyte/WORKSPACE.md",
-		".acolyte/HEARTBEAT.md",
 		".opencode/tools/send_image.ts",
 		".opencode/tools/board_read.ts",
 		".opencode/tools/board_reply.ts",
@@ -43,6 +42,9 @@ func TestScaffoldAgent(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(ws, name)); err != nil {
 			t.Errorf("missing %s: %v", name, err)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(ws, ".acolyte", "HEARTBEAT.md")); !os.IsNotExist(err) {
+		t.Errorf("HEARTBEAT.md should not be scaffolded: %v", err)
 	}
 	for _, dir := range []string{
 		".agents/skills", ".opencode/agents", ".opencode/tools", ".logs", "projects",

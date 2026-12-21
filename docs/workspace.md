@@ -12,8 +12,7 @@
 │   ├── SOUL.md               #   core behaviour
 │   ├── TOOLS.md              #   tool behaviour + workflows
 │   ├── USER.md               #   user profile memory
-│   ├── WORKSPACE.md          #   where files go
-│   └── HEARTBEAT.md          #   what to look for on a heartbeat
+│   └── WORKSPACE.md          #   where files go
 ├── projects/                 # agent-created work (one folder per unit of work)
 ├── .agents/skills/           # learned OpenCode skills
 ├── .opencode/agents/         # optional OpenCode agent overrides
@@ -36,8 +35,9 @@
   [`communication/board.md`](communication/board.md).
 - When `communication.board.mode` is `skill`, the workspace also gets
   `.agents/skills/board/SKILL.md` and marker blocks in `AGENTS.md` and
-  `.acolyte/CONFIG.md`. `args.heartbeat: true` adds the block in
-  `.acolyte/HEARTBEAT.md`.
+  `.acolyte/CONFIG.md`.
+- A legacy user-authored `.acolyte/HEARTBEAT.md` is left untouched and inert; it is no longer
+  scaffolded or read by any routine.
 - Every workspace also gets `.opencode/tools/board_read.ts` and
   `.opencode/tools/board_reply.ts` (the safe automation tools). They call
   `acolyte board` through `execFile`, never a shell.

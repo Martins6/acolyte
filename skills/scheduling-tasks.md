@@ -2,11 +2,13 @@
 
 ## Overview
 
-Acolyte runs a shared cron service for every registered agent. A job is one of:
+Acolyte runs a shared cron service for every registered agent. New agents start with a daily
+check-in prompt job at 15:00 that reviews the last 24 hours and only messages the user to ask before
+acting. A job is one of:
 
 - **`shell`** — run a script with the agent's `$SHELL` in the agent workspace.
 - **`prompt`** — run a prompt through the agent's OpenCode session.
-- **`routine`** — run a registered routine (`dream`, `heartbeat`, …).
+- **`routine`** — run a registered routine (`dream`, …).
 
 Jobs are owner-tagged, stored in the agent's `.acolyte.sqlite.db`, and visible through
 `acolyte cron list`.
@@ -17,11 +19,15 @@ Use scheduled jobs for:
 
 - Daily reports (weather, news digests, system health)
 - Periodic backups or cleanup tasks
-- Scheduled notifications or reminders
+- Scheduled notifications or deferred checks
 - Recurring agent prompts or routine maintenance
 
-One-time “remind me in 30 minutes” scheduling is not supported by the current cron parser; use
-`acolyte inbox` for an immediate event, or ask the user to choose a recurring schedule.
+When the user mentions doing something later or regularly — “check this Monday”, “remind me later”,
+“let’s revisit this”, “do this regularly” — bias toward offering a scheduled job instead of dropping
+it or doing it immediately. For example: “I can check this on Monday for you — want me to set that
+up?” When the user agrees (or their instructions clearly authorize it), create the job with
+`acolyte cron` and explain what automations can do: run a prompt, a shell script, or a routine on a
+schedule, with output routed to the inbox, the user, or only the log.
 
 ## Commands
 
@@ -40,9 +46,9 @@ acolyte cron --title "morning-brief" \
   --agent-name valet
 
 # Routine job.
-acolyte cron --title "heartbeat" \
-  --datetime "@every 60m" \
-  --routine heartbeat --routine-args '{"interval":60}' \
+acolyte cron --title "dream" \
+  --datetime "@every 72h" \
+  --routine dream --routine-args '{"days":3}' \
   --agent-name valet
 
 # Inspect/manage.
@@ -151,11 +157,11 @@ acolyte cron --title "backup" --datetime "0 0 * * *" \
 
 ## Skill Usage
 
-When a user mentions “schedule something”, “set up a cron job”, “run this periodically”, or “set up
-a task to run automatically”:
+When a user mentions “schedule something”, “set up a cron job”, “run this periodically”, “check this
+Monday”, “remind me later”, “let’s revisit”, or “set up a task to run automatically”:
 
-1. Understand the task and timing.
+1. Offer a scheduled job and understand the task and timing.
 2. Ask the output/target preferences.
-3. Create the job with `acolyte cron`.
+3. Create the job with `acolyte cron` once the user agrees or clearly authorizes it.
 4. Test with `acolyte cron tick` when practical.
 5. Confirm the job with `acolyte cron list`/`view`.

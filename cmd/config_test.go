@@ -50,7 +50,7 @@ func TestRunConfigGetDefaults(t *testing.T) {
 	if cfg.Description != "" || cfg.Engine.Agent != "build" || cfg.Engine.Model != "" {
 		t.Errorf("defaults = %+v", cfg)
 	}
-	if cfg.Schedule.Timezone != "" || cfg.Schedule.HeartbeatMinutes != 0 {
+	if cfg.Schedule.Timezone != "" {
 		t.Errorf("schedule = %+v, want empty", cfg.Schedule)
 	}
 	if cfg.MemoryLoad != nil || cfg.MemoryLearn != nil || cfg.MemoryExport != nil || cfg.MemoryAccess != nil {
@@ -73,7 +73,7 @@ func TestRunConfigGetFull(t *testing.T) {
 		"engine": { "model": "minimax-coding-plan/MiniMax-M3" },
 		"memory-learn": { "args": { "days": 4 } },
 		"communication": { "telegram": { "allowed_users": ["@you"] } },
-		"schedule": { "timezone": "America/Sao_Paulo", "heartbeat_minutes": 30 }
+		"schedule": { "timezone": "America/Sao_Paulo" }
 	}`)
 
 	var out bytes.Buffer
@@ -93,7 +93,7 @@ func TestRunConfigGetFull(t *testing.T) {
 	if cfg.Engine.Model != "minimax-coding-plan/MiniMax-M3" || cfg.Engine.Agent != "build" {
 		t.Errorf("engine = %+v", cfg.Engine)
 	}
-	if cfg.Schedule != (agent.ScheduleConfig{Timezone: "America/Sao_Paulo", HeartbeatMinutes: 30}) {
+	if cfg.Schedule != (agent.ScheduleConfig{Timezone: "America/Sao_Paulo"}) {
 		t.Errorf("schedule = %+v", cfg.Schedule)
 	}
 	if cfg.MemoryLearn == nil {
@@ -135,8 +135,8 @@ func TestRunConfigSetDryRunLeavesStateUnchanged(t *testing.T) {
 		t.Fatalf("open store: %v", err)
 	}
 	defer st.Close()
-	if jobs, err := st.Orch().ListCronJobs(); err != nil || len(jobs) != 0 {
-		t.Errorf("jobs = %v, %v, want none", jobs, err)
+	if jobs, err := st.Orch().ListCronJobs(); err != nil || len(jobs) != 1 || jobs[0].Title != "daily-check-in" {
+		t.Errorf("jobs = %v, %v, want only daily-check-in", jobs, err)
 	}
 }
 
@@ -144,8 +144,8 @@ func TestRunConfigSetAppliesChanges(t *testing.T) {
 	ws := setupConfigCLI(t, `{"schedule": {"timezone": "UTC"}}`)
 
 	var out bytes.Buffer
-	if err := runConfigSet(&out, "valet", "schedule.heartbeat_minutes", "45", false, false); err != nil {
-		t.Fatalf("runConfigSet(heartbeat) error: %v", err)
+	if err := runConfigSet(&out, "valet", "memory-learn", `{"args":{"days":5}}`, false, false); err != nil {
+		t.Fatalf("runConfigSet(memory-learn) error: %v", err)
 	}
 	if !strings.Contains(out.String(), "upsert job") {
 		t.Errorf("output = %q", out.String())
@@ -161,10 +161,10 @@ func TestRunConfigSetAppliesChanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	job, err := st.Orch().GetCronJobByTitle("heartbeat")
+	job, err := st.Orch().GetCronJobByTitle("dream")
 	st.Close()
-	if err != nil || job.Spec != "@every 45m" {
-		t.Errorf("heartbeat = %+v, %v", job, err)
+	if err != nil || job.Spec != "@every 120h" {
+		t.Errorf("dream = %+v, %v", job, err)
 	}
 
 	var get bytes.Buffer
@@ -321,7 +321,7 @@ func TestRunConfigSetDryRunDoesNotTouchStore(t *testing.T) {
 	// No store at all: the dry run must fail without creating one.
 	removeStore()
 	var out bytes.Buffer
-	if err := runConfigSet(&out, "valet", "schedule.heartbeat_minutes", "30", true, false); err == nil {
+	if err := runConfigSet(&out, "valet", "schedule.timezone", "UTC", true, false); err == nil {
 		t.Fatal("dry-run without a store error = nil, want error")
 	}
 	if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
@@ -343,7 +343,7 @@ func TestRunConfigSetDryRunDoesNotTouchStore(t *testing.T) {
 	if err := os.WriteFile(dbPath, nil, 0600); err != nil {
 		t.Fatalf("write empty store: %v", err)
 	}
-	if err := runConfigSet(&out, "valet", "schedule.heartbeat_minutes", "30", true, false); err == nil {
+	if err := runConfigSet(&out, "valet", "schedule.timezone", "UTC", true, false); err == nil {
 		t.Fatal("dry-run on an old store error = nil, want error")
 	}
 	raw, err := os.ReadFile(dbPath)
