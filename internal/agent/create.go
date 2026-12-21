@@ -123,7 +123,7 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 		}
 	}
 	if effectiveBoard.Mode == "skill" {
-		changes, err := workspace.PlanBoardArtifacts(ws, true, effectiveBoard.Heartbeat())
+		changes, err := workspace.PlanBoardArtifacts(ws, true)
 		if err != nil {
 			return nil, err
 		}
@@ -200,12 +200,21 @@ func saveIdentity(reg *registry.Registry, existing registry.Agent, adopted bool,
 	})
 }
 
+const dailyCheckInTitle = "daily-check-in"
+
+const dailyCheckInPrompt = `Review the agent's conversations/sessions from the last 24 hours.
+
+Err on silence: if nothing is genuinely interesting, do nothing — do not message the user, edit files, or take any actions.
+
+If you find something genuinely interesting, send the user a short, non-repetitive message with ` + "`acolyte notify-user`" + ` describing it and asking whether they want you to act. Never execute, edit, post, or take any action without the user's explicit confirmation. Mention in the message that the user can set up more automations (cron jobs) if they want more checks. Your final reply is logged, not delivered, so use ` + "`acolyte notify-user`" + ` only when proposing something.`
+
 func applyCapabilities(st *store.Store, cfg Config, name string) ([]JobResult, error) {
-	dream, dreamExists, err := existingJob(st.Orch(), "dream")
-	if err != nil {
+	// Heartbeat was removed; clean up leftover jobs from older agents. Only
+	// routine jobs running the removed heartbeat routine are deleted.
+	if _, err := st.Orch().DeleteCronJobsByRoutine("heartbeat"); err != nil {
 		return nil, err
 	}
-	heartbeat, heartbeatExists, err := existingJob(st.Orch(), "heartbeat")
+	dream, dreamExists, err := existingJob(st.Orch(), "dream")
 	if err != nil {
 		return nil, err
 	}
@@ -224,9 +233,6 @@ func applyCapabilities(st *store.Store, cfg Config, name string) ([]JobResult, e
 	}
 	if dreamExists && dream.Timezone != "" {
 		timezones[dream.Timezone] = true
-	}
-	if heartbeatExists && heartbeat.Timezone != "" {
-		timezones[heartbeat.Timezone] = true
 	}
 	if len(timezones) > 1 {
 		return nil, fmt.Errorf("agent: existing jobs/settings use conflicting timezones")
@@ -268,25 +274,28 @@ func applyCapabilities(st *store.Store, cfg Config, name string) ([]JobResult, e
 		})
 	}
 
-	if cfg.Schedule.HeartbeatMinutes > 0 {
-		spec := fmt.Sprintf("@every %dm", cfg.Schedule.HeartbeatMinutes)
-		next, err := nextRun(spec, effectiveTimezone)
-		if err != nil {
-			return nil, err
-		}
-		jobs = append(jobs, orch.CronJob{
-			Title:       "heartbeat",
-			Owner:       "heartbeat",
-			Kind:        "routine",
-			Spec:        spec,
-			Routine:     "heartbeat",
-			RoutineArgs: mustJSON(map[string]int{"interval": cfg.Schedule.HeartbeatMinutes}),
-			AgentTarget: name,
-			Timezone:    effectiveTimezone,
-			Enabled:     true,
-			NextRunAt:   next,
-		})
+	// The default daily check-in is an ordinary prompt cron job. Capture the
+	// local timezone at creation when no schedule.timezone is configured yet.
+	dailyTimezone := effectiveTimezone
+	if dailyTimezone == "" {
+		dailyTimezone = localTimezone()
 	}
+	dailyNext, err := nextRun("0 15 * * *", dailyTimezone)
+	if err != nil {
+		return nil, err
+	}
+	jobs = append(jobs, orch.CronJob{
+		Title:       dailyCheckInTitle,
+		Owner:       "user",
+		Kind:        "prompt",
+		Spec:        "0 15 * * *",
+		Prompt:      dailyCheckInPrompt,
+		AgentTarget: name,
+		Timezone:    dailyTimezone,
+		Enabled:     true,
+		NextRunAt:   dailyNext,
+		Meta:        `{"on_success":"log","on_failure":"notify-user"}`,
+	})
 
 	if effectiveTimezone != "" {
 		if err := setSettingIfMissing(st.Orch(), "schedule.timezone", effectiveTimezone); err != nil {
@@ -396,6 +405,18 @@ func setSettingIfMissing(store *orch.Store, key, value string) error {
 		return nil
 	}
 	return store.SetSetting(key, value)
+}
+
+// localTimezone returns the current local IANA timezone name when it can be
+// resolved, falling back to UTC for fixed/unknown local zones.
+func localTimezone() string {
+	name := strings.TrimSpace(time.Local.String())
+	if name != "" && name != "Local" {
+		if _, err := time.LoadLocation(name); err == nil {
+			return name
+		}
+	}
+	return "UTC"
 }
 
 func nextRun(spec, timezone string) (*time.Time, error) {

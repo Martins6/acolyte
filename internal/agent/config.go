@@ -51,18 +51,7 @@ type CommunicationConfig struct {
 
 // BoardConfig selects the internal board awareness mode.
 type BoardConfig struct {
-	Mode string     `json:"mode"`
-	Args *BoardArgs `json:"args,omitempty"`
-}
-
-// BoardArgs configures optional board artifacts.
-type BoardArgs struct {
-	Heartbeat bool `json:"heartbeat,omitempty"`
-}
-
-// Heartbeat reports whether the opt-in HEARTBEAT.md block is requested.
-func (b BoardConfig) Heartbeat() bool {
-	return b.Args != nil && b.Args.Heartbeat
+	Mode string `json:"mode"`
 }
 
 // TelegramConfig holds non-secret Telegram settings.
@@ -75,8 +64,7 @@ type TelegramConfig struct {
 
 // ScheduleConfig controls the baked cron jobs.
 type ScheduleConfig struct {
-	Timezone         string `json:"timezone"`
-	HeartbeatMinutes int    `json:"heartbeat_minutes"`
+	Timezone string `json:"timezone"`
 }
 
 // ParseConfig decodes and validates a --config JSON object. Unknown keys are
@@ -182,16 +170,13 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("config: communication.board.mode %q is not available (supported: skill, disable)", c.Communication.Board.Mode)
 	}
 
-	if c.Schedule.HeartbeatMinutes < 0 {
-		return fmt.Errorf("config: schedule.heartbeat_minutes must be >= 0")
-	}
 	c.Schedule.Timezone = strings.TrimSpace(c.Schedule.Timezone)
 	if c.Schedule.Timezone != "" {
 		if _, err := time.LoadLocation(c.Schedule.Timezone); err != nil {
 			return fmt.Errorf("config: invalid schedule.timezone %q: %w", c.Schedule.Timezone, err)
 		}
 	}
-	if c.Schedule.Timezone == "" && (c.Schedule.HeartbeatMinutes > 0 || c.MemoryLearn != nil) {
+	if c.Schedule.Timezone == "" && c.MemoryLearn != nil {
 		return fmt.Errorf("config: schedule.timezone is required when scheduling is enabled")
 	}
 	return nil

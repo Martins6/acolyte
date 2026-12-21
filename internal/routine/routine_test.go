@@ -103,13 +103,14 @@ func TestCatalogConcurrentRegister(t *testing.T) {
 
 func TestDefaultBuiltins(t *testing.T) {
 	registry := Default()
-	for _, name := range []string{"dream", "heartbeat"} {
-		value, ok := registry.Get(name)
-		if !ok {
-			t.Fatalf("Default() missing %s", name)
-		}
-		if len(value.Args()) == 0 {
-			t.Errorf("%s has no args", name)
-		}
+	value, ok := registry.Get("dream")
+	if !ok {
+		t.Fatal("Default() missing dream")
+	}
+	if len(value.Args()) == 0 {
+		t.Error("dream has no args")
+	}
+	if _, ok := registry.Get("heartbeat"); ok {
+		t.Error("Default() still registers heartbeat")
 	}
 }

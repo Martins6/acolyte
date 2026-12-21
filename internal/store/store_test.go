@@ -232,12 +232,12 @@ func TestCronJobs(t *testing.T) {
 	next := time.Now().Add(time.Hour).UTC()
 
 	job := orch.CronJob{
-		Title:       "heartbeat",
-		Owner:       "heartbeat",
+		Title:       "digest",
+		Owner:       "memory-learn",
 		Kind:        "routine",
 		Spec:        "@every 1h",
-		Routine:     "heartbeat",
-		RoutineArgs: `{"interval":60}`,
+		Routine:     "digest",
+		RoutineArgs: `{"days":1}`,
 		Enabled:     true,
 		NextRunAt:   &next,
 	}
@@ -257,12 +257,12 @@ func TestCronJobs(t *testing.T) {
 		t.Fatal("AddCronJobIfMissing(duplicate) inserted = true, want false")
 	}
 
-	got, err := store.GetCronJobByTitle("heartbeat")
+	got, err := store.GetCronJobByTitle("digest")
 	if err != nil {
 		t.Fatalf("GetCronJobByTitle() error: %v", err)
 	}
-	if got.Kind != "routine" || got.Routine != "heartbeat" || !got.Enabled {
-		t.Errorf("job = %+v, want routine/heartbeat/enabled", got)
+	if got.Kind != "routine" || got.Routine != "digest" || !got.Enabled {
+		t.Errorf("job = %+v, want routine/digest/enabled", got)
 	}
 	if got.NextRunAt == nil || !got.NextRunAt.Equal(next) {
 		t.Errorf("next run = %v, want %v", got.NextRunAt, next)

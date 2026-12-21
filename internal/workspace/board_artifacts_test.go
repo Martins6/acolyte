@@ -23,7 +23,7 @@ func TestPlanBoardArtifacts(t *testing.T) {
 	writeArtifact(t, filepath.Join(ws, ".acolyte", "CONFIG.md"), "# CONFIG\n- existing\n")
 	writeArtifact(t, filepath.Join(ws, ".acolyte", "HEARTBEAT.md"), "# Heartbeat\n- existing\n")
 
-	changes, err := PlanBoardArtifacts(ws, true, false)
+	changes, err := PlanBoardArtifacts(ws, true)
 	if err != nil {
 		t.Fatalf("PlanBoardArtifacts() error: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestPlanBoardArtifacts(t *testing.T) {
 		t.Errorf("heartbeat marker added without opt-in: %q", heartbeat)
 	}
 
-	changes, err = PlanBoardArtifacts(ws, true, false)
+	changes, err = PlanBoardArtifacts(ws, true)
 	if err != nil {
 		t.Fatalf("PlanBoardArtifacts() error: %v", err)
 	}
@@ -62,27 +62,12 @@ func TestPlanBoardArtifacts(t *testing.T) {
 		t.Errorf("second plan changes = %+v, want none", changes)
 	}
 
-	changes, err = PlanBoardArtifacts(ws, true, true)
-	if err != nil {
-		t.Fatalf("PlanBoardArtifacts(heartbeat) error: %v", err)
-	}
-	if len(changes) != 1 || changes[0].Path != ".acolyte/HEARTBEAT.md" {
-		t.Fatalf("heartbeat changes = %+v", changes)
-	}
-	if err := ApplyArtifactChanges(ws, changes); err != nil {
-		t.Fatalf("ApplyArtifactChanges(heartbeat) error: %v", err)
-	}
-	heartbeat, _ = os.ReadFile(filepath.Join(ws, ".acolyte", "HEARTBEAT.md"))
-	if !strings.Contains(string(heartbeat), "acolyte:board") || !strings.Contains(string(heartbeat), "notify-user") {
-		t.Errorf("HEARTBEAT.md = %q", heartbeat)
-	}
-
-	changes, err = PlanBoardArtifacts(ws, false, false)
+	changes, err = PlanBoardArtifacts(ws, false)
 	if err != nil {
 		t.Fatalf("PlanBoardArtifacts(disable) error: %v", err)
 	}
-	if len(changes) != 4 {
-		t.Fatalf("disable changes = %+v, want 4", changes)
+	if len(changes) != 3 {
+		t.Fatalf("disable changes = %+v, want 3", changes)
 	}
 	if err := ApplyArtifactChanges(ws, changes); err != nil {
 		t.Fatalf("ApplyArtifactChanges(disable) error: %v", err)
@@ -154,7 +139,7 @@ func TestPlanBoardArtifactsRejectsSymlink(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(ws, "AGENTS.md")); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	if _, err := PlanBoardArtifacts(ws, true, false); err == nil || !strings.Contains(err.Error(), "symlink") {
+	if _, err := PlanBoardArtifacts(ws, true); err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("PlanBoardArtifacts() error = %v, want symlink error", err)
 	}
 }
@@ -162,7 +147,7 @@ func TestPlanBoardArtifactsRejectsSymlink(t *testing.T) {
 func TestPlanBoardArtifactsRejectsMalformedMarkers(t *testing.T) {
 	ws := t.TempDir()
 	writeArtifact(t, filepath.Join(ws, "AGENTS.md"), "# Agent\n"+boardMarkerStart+"\n")
-	if _, err := PlanBoardArtifacts(ws, false, false); err == nil || !strings.Contains(err.Error(), "malformed") {
+	if _, err := PlanBoardArtifacts(ws, false); err == nil || !strings.Contains(err.Error(), "malformed") {
 		t.Fatalf("PlanBoardArtifacts() error = %v, want malformed marker error", err)
 	}
 }
@@ -171,10 +156,10 @@ func TestPlanBoardArtifactsRefusesUserSkill(t *testing.T) {
 	ws := t.TempDir()
 	skillPath := filepath.Join(ws, BoardSkillPath)
 	writeArtifact(t, skillPath, "# my own board skill\n")
-	if _, err := PlanBoardArtifacts(ws, true, false); err == nil || !strings.Contains(err.Error(), "not Acolyte-managed") {
+	if _, err := PlanBoardArtifacts(ws, true); err == nil || !strings.Contains(err.Error(), "not Acolyte-managed") {
 		t.Fatalf("PlanBoardArtifacts(enable) error = %v, want managed-file error", err)
 	}
-	if _, err := PlanBoardArtifacts(ws, false, false); err == nil || !strings.Contains(err.Error(), "not Acolyte-managed") {
+	if _, err := PlanBoardArtifacts(ws, false); err == nil || !strings.Contains(err.Error(), "not Acolyte-managed") {
 		t.Fatalf("PlanBoardArtifacts(disable) error = %v, want managed-file error", err)
 	}
 	raw, err := os.ReadFile(skillPath)
@@ -188,7 +173,7 @@ func TestPlanBoardArtifactsRefusesUserSkill(t *testing.T) {
 
 func TestPlanBoardArtifactsRefusesModifiedManagedSkill(t *testing.T) {
 	ws := t.TempDir()
-	changes, err := PlanBoardArtifacts(ws, true, false)
+	changes, err := PlanBoardArtifacts(ws, true)
 	if err != nil {
 		t.Fatalf("PlanBoardArtifacts() error: %v", err)
 	}
@@ -205,10 +190,10 @@ func TestPlanBoardArtifactsRefusesModifiedManagedSkill(t *testing.T) {
 		t.Fatalf("modify skill: %v", err)
 	}
 
-	if _, err := PlanBoardArtifacts(ws, true, false); err == nil || !strings.Contains(err.Error(), "local changes") {
+	if _, err := PlanBoardArtifacts(ws, true); err == nil || !strings.Contains(err.Error(), "local changes") {
 		t.Fatalf("PlanBoardArtifacts(enable) error = %v, want local-changes error", err)
 	}
-	if _, err := PlanBoardArtifacts(ws, false, false); err == nil || !strings.Contains(err.Error(), "local changes") {
+	if _, err := PlanBoardArtifacts(ws, false); err == nil || !strings.Contains(err.Error(), "local changes") {
 		t.Fatalf("PlanBoardArtifacts(disable) error = %v, want local-changes error", err)
 	}
 	got, err := os.ReadFile(path)

@@ -103,7 +103,7 @@ func TestLoadConfigFull(t *testing.T) {
 		"memory-learn": { "mode": "simple-dreaming", "args": { "days": 3 } },
 		"memory-export": { "mode": "opencode-export" },
 		"communication": { "channels": ["telegram"], "telegram": { "allowed_users": ["@you"] } },
-		"schedule": { "timezone": "UTC", "heartbeat_minutes": 60 }
+		"schedule": { "timezone": "UTC" }
 	}`)
 	st := openRuntimeStore(t, ws)
 
@@ -123,7 +123,7 @@ func TestLoadConfigFull(t *testing.T) {
 			Telegram: TelegramConfig{AllowedUsers: []string{"@you"}, StillProcessingAfter: "15m"},
 			Board:    BoardConfig{Mode: "disable"},
 		},
-		Schedule: ScheduleConfig{Timezone: "UTC", HeartbeatMinutes: 60},
+		Schedule: ScheduleConfig{Timezone: "UTC"},
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("LoadConfig() = %+v, want %+v", cfg, want)
@@ -197,54 +197,12 @@ func TestSetEngineAgentRequiresDefinedAgent(t *testing.T) {
 	}
 }
 
-func TestSetHeartbeatRequiresTimezone(t *testing.T) {
-	ws := createRuntimeAgent(t, `{}`)
-	st := openRuntimeStore(t, ws)
-	_, err := SetConfig(st, runtimeAgent(t, "valet"), SetOptions{Key: "schedule.heartbeat_minutes", Value: "60"})
-	if err == nil || !strings.Contains(err.Error(), "timezone is required") {
-		t.Fatalf("SetConfig(heartbeat without timezone) error = %v, want timezone-required error", err)
-	}
-}
-
-func TestSetHeartbeatCreatesUpdatesRemoves(t *testing.T) {
+func TestSetHeartbeatKeyRemoved(t *testing.T) {
 	ws := createRuntimeAgent(t, `{"schedule": {"timezone": "UTC"}}`)
 	st := openRuntimeStore(t, ws)
-	target := runtimeAgent(t, "valet")
-
-	if _, err := SetConfig(st, target, SetOptions{Key: "schedule.heartbeat_minutes", Value: "60"}); err != nil {
-		t.Fatalf("SetConfig(60) error: %v", err)
-	}
-	job, err := st.Orch().GetCronJobByTitle("heartbeat")
-	if err != nil {
-		t.Fatalf("get heartbeat: %v", err)
-	}
-	if job.Spec != "@every 60m" || job.Routine != "heartbeat" || job.Timezone != "UTC" || job.NextRunAt == nil {
-		t.Errorf("job = %+v", job)
-	}
-	firstNext := job.NextRunAt
-
-	// Re-setting the same interval must not reset next_run_at.
-	if res, err := SetConfig(st, target, SetOptions{Key: "schedule.heartbeat_minutes", Value: "60"}); err != nil {
-		t.Fatalf("SetConfig(60 again) error: %v", err)
-	} else if res.Changed {
-		t.Error("second set Changed = true, want false")
-	}
-	if job, err := st.Orch().GetCronJobByTitle("heartbeat"); err != nil || !job.NextRunAt.Equal(*firstNext) {
-		t.Errorf("next_run_at changed on re-set: %+v", job)
-	}
-
-	if _, err := SetConfig(st, target, SetOptions{Key: "schedule.heartbeat_minutes", Value: "15"}); err != nil {
-		t.Fatalf("SetConfig(15) error: %v", err)
-	}
-	if job, err := st.Orch().GetCronJobByTitle("heartbeat"); err != nil || job.Spec != "@every 15m" {
-		t.Errorf("job after update = %+v, %v", job, err)
-	}
-
-	if _, err := SetConfig(st, target, SetOptions{Key: "schedule.heartbeat_minutes", Value: "0"}); err != nil {
-		t.Fatalf("SetConfig(0) error: %v", err)
-	}
-	if _, err := st.Orch().GetCronJobByTitle("heartbeat"); err == nil {
-		t.Fatal("heartbeat job still exists after set 0")
+	_, err := SetConfig(st, runtimeAgent(t, "valet"), SetOptions{Key: "schedule.heartbeat_minutes", Value: "60"})
+	if err == nil || !strings.Contains(err.Error(), "unsupported key") {
+		t.Fatalf("SetConfig(heartbeat_minutes) error = %v, want unsupported-key error", err)
 	}
 }
 
@@ -574,32 +532,13 @@ func TestSetCommunicationBoard(t *testing.T) {
 		t.Errorf("second skill set changed state: %+v", res)
 	}
 
-	res, err = SetConfig(st, target, SetOptions{
+	if _, err := SetConfig(st, target, SetOptions{
 		Key: "communication.board", Value: `{"mode":"skill","args":{"heartbeat":true}}`,
-	})
-	if err != nil {
-		t.Fatalf("SetConfig(board heartbeat) error: %v", err)
+	}); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("SetConfig(board args.heartbeat) error = %v, want unknown-field error", err)
 	}
-	if len(res.Files) != 1 || res.Files[0].Path != ".acolyte/HEARTBEAT.md" {
-		t.Fatalf("heartbeat files = %+v", res.Files)
-	}
-	heartbeat, err := os.ReadFile(filepath.Join(ws, ".acolyte", "HEARTBEAT.md"))
-	if err != nil {
-		t.Fatalf("read HEARTBEAT.md: %v", err)
-	}
-	if !strings.Contains(string(heartbeat), "acolyte:board") || !strings.Contains(string(heartbeat), "notify-user") {
-		t.Errorf("HEARTBEAT.md missing board block:\n%s", heartbeat)
-	}
-
-	if _, err := SetConfig(st, target, SetOptions{Key: "communication.board", Value: `{"mode":"skill"}`}); err != nil {
-		t.Fatalf("SetConfig(board skill without heartbeat) error: %v", err)
-	}
-	heartbeat, err = os.ReadFile(filepath.Join(ws, ".acolyte", "HEARTBEAT.md"))
-	if err != nil {
-		t.Fatalf("read HEARTBEAT.md: %v", err)
-	}
-	if strings.Contains(string(heartbeat), "acolyte:board") {
-		t.Errorf("HEARTBEAT.md still has board block:\n%s", heartbeat)
+	if _, err := os.Stat(filepath.Join(ws, ".acolyte", "HEARTBEAT.md")); !os.IsNotExist(err) {
+		t.Errorf("HEARTBEAT.md created: %v", err)
 	}
 
 	res, err = SetConfig(st, target, SetOptions{
@@ -692,12 +631,12 @@ func TestSetDryRunLeavesStateUnchanged(t *testing.T) {
 	if !model.DryRun || !model.Changed || model.OpencodeDiff == "" {
 		t.Errorf("model result = %+v, want dry-run changed with diff", model)
 	}
-	heartbeat, err := SetConfig(st, target, SetOptions{Key: "schedule.heartbeat_minutes", Value: "30", DryRun: true})
+	dream, err := SetConfig(st, target, SetOptions{Key: "memory-learn", Value: `{"args":{"days":3}}`, DryRun: true})
 	if err != nil {
-		t.Fatalf("SetConfig(heartbeat dry-run) error: %v", err)
+		t.Fatalf("SetConfig(memory-learn dry-run) error: %v", err)
 	}
-	if !heartbeat.DryRun || !heartbeat.Changed || len(heartbeat.Jobs) != 1 {
-		t.Errorf("heartbeat result = %+v, want a planned job", heartbeat)
+	if !dream.DryRun || !dream.Changed || len(dream.Jobs) != 1 {
+		t.Errorf("memory-learn result = %+v, want a planned job", dream)
 	}
 
 	if after := readOpencode(t, ws); after != before {
@@ -749,7 +688,7 @@ func TestSetDescriptionUpdatesRegistry(t *testing.T) {
 func TestSetTimezoneReTimesRoutineJobs(t *testing.T) {
 	ws := createRuntimeAgent(t, `{
 		"memory-learn": { "args": { "days": 3 } },
-		"schedule": { "timezone": "UTC", "heartbeat_minutes": 60 }
+		"schedule": { "timezone": "UTC" }
 	}`)
 	st := openRuntimeStore(t, ws)
 	target := runtimeAgent(t, "valet")
@@ -761,17 +700,18 @@ func TestSetTimezoneReTimesRoutineJobs(t *testing.T) {
 	if err != nil || !ok || setting != "America/Sao_Paulo" {
 		t.Errorf("schedule.timezone = %q, %v, %v", setting, ok, err)
 	}
-	for _, title := range []string{"dream", "heartbeat"} {
-		job, err := st.Orch().GetCronJobByTitle(title)
-		if err != nil {
-			t.Fatalf("get %s: %v", title, err)
-		}
-		if job.Timezone != "America/Sao_Paulo" {
-			t.Errorf("%s timezone = %q", title, job.Timezone)
-		}
-		if job.NextRunAt == nil {
-			t.Errorf("%s next_run_at is nil", title)
-		}
+	job, err := st.Orch().GetCronJobByTitle("dream")
+	if err != nil {
+		t.Fatalf("get dream: %v", err)
+	}
+	if job.Timezone != "America/Sao_Paulo" {
+		t.Errorf("dream timezone = %q", job.Timezone)
+	}
+	if job.NextRunAt == nil {
+		t.Error("dream next_run_at is nil")
+	}
+	if _, err := st.Orch().GetCronJobByTitle("heartbeat"); err == nil {
+		t.Error("heartbeat job still exists")
 	}
 }
 
@@ -790,8 +730,7 @@ func TestSetInvalidValues(t *testing.T) {
 		{"engine.model", "no-slash", "provider/model"},
 		{"engine.agent", "", "must not be empty"},
 		{"schedule.timezone", "Not/A/Zone", "invalid schedule.timezone"},
-		{"schedule.heartbeat_minutes", "soon", "must be an integer"},
-		{"schedule.heartbeat_minutes", "-5", "must be >= 0"},
+		{"schedule.heartbeat_minutes", "60", "unsupported key"},
 		{"communication.channels", "telegram", "JSON array"},
 		{"communication.telegram.allowed_users", "[1]", "JSON array"},
 		{"memory-learn", `{"mode":"post-session"}`, "not available in v0"},
@@ -976,20 +915,14 @@ func addUserCronJob(t *testing.T, st *store.Store, job orch.CronJob) orch.CronJo
 	return stored
 }
 
-func userCapabilityJobs(t *testing.T, st *store.Store) (orch.CronJob, orch.CronJob) {
+func userCapabilityJob(t *testing.T, st *store.Store) orch.CronJob {
 	t.Helper()
 	next := time.Now().UTC().Add(time.Hour)
-	dream := addUserCronJob(t, st, orch.CronJob{
+	return addUserCronJob(t, st, orch.CronJob{
 		Title: "dream", Owner: "user", Kind: "prompt", Prompt: "hello",
 		Spec: "@every 1h", AgentTarget: "valet", Timezone: "UTC",
 		Enabled: true, NextRunAt: &next,
 	})
-	heartbeat := addUserCronJob(t, st, orch.CronJob{
-		Title: "heartbeat", Owner: "user", Kind: "routine", Routine: "heartbeat",
-		RoutineArgs: `{"interval":5}`, Spec: "@every 5m", AgentTarget: "valet",
-		Timezone: "UTC", Enabled: true, NextRunAt: &next,
-	})
-	return dream, heartbeat
 }
 
 // TestLoadConfigIgnoresUserJobTitles: a user job holding a capability title
@@ -998,7 +931,7 @@ func TestLoadConfigIgnoresUserJobTitles(t *testing.T) {
 	ws := createRuntimeAgent(t, `{"schedule": {"timezone": "UTC"}}`)
 	st := openRuntimeStore(t, ws)
 	target := runtimeAgent(t, "valet")
-	dreamBefore, heartbeatBefore := userCapabilityJobs(t, st)
+	dreamBefore := userCapabilityJob(t, st)
 
 	cfg, err := LoadConfig(st, target)
 	if err != nil {
@@ -1007,20 +940,13 @@ func TestLoadConfigIgnoresUserJobTitles(t *testing.T) {
 	if cfg.MemoryLearn != nil {
 		t.Errorf("memory-learn = %+v, want nil (user dream job is not the capability)", cfg.MemoryLearn)
 	}
-	if cfg.Schedule.HeartbeatMinutes != 0 {
-		t.Errorf("heartbeat_minutes = %d, want 0 (user heartbeat job is not the capability)", cfg.Schedule.HeartbeatMinutes)
-	}
 
 	dreamAfter, err := st.Orch().GetCronJobByTitle("dream")
 	if err != nil {
 		t.Fatalf("get dream: %v", err)
 	}
-	heartbeatAfter, err := st.Orch().GetCronJobByTitle("heartbeat")
-	if err != nil {
-		t.Fatalf("get heartbeat: %v", err)
-	}
-	if !reflect.DeepEqual(dreamBefore, dreamAfter) || !reflect.DeepEqual(heartbeatBefore, heartbeatAfter) {
-		t.Error("LoadConfig modified the user jobs")
+	if !reflect.DeepEqual(dreamBefore, dreamAfter) {
+		t.Error("LoadConfig modified the user job")
 	}
 }
 
@@ -1058,44 +984,6 @@ func TestSetRefusesConflictingDreamJob(t *testing.T) {
 	}
 	if !reflect.DeepEqual(before, after) {
 		t.Errorf("user dream job changed:\nbefore %+v\nafter  %+v", before, after)
-	}
-}
-
-// TestSetRefusesConflictingHeartbeatJob: heartbeat_minutes and timezone must
-// reject a user job titled "heartbeat" (even one running the heartbeat
-// routine under owner "user") instead of deleting or rewriting it.
-func TestSetRefusesConflictingHeartbeatJob(t *testing.T) {
-	ws := createRuntimeAgent(t, `{"schedule": {"timezone": "UTC"}}`)
-	st := openRuntimeStore(t, ws)
-	target := runtimeAgent(t, "valet")
-	before := addUserCronJob(t, st, orch.CronJob{
-		Title: "heartbeat", Owner: "user", Kind: "routine", Routine: "heartbeat",
-		RoutineArgs: `{"interval":5}`, Spec: "@every 5m", AgentTarget: "valet",
-		Timezone: "UTC", Enabled: true, NextRunAt: ptrTime(time.Now().UTC().Add(time.Hour)),
-	})
-
-	for _, value := range []string{"0", "30"} {
-		_, err := SetConfig(st, target, SetOptions{Key: "schedule.heartbeat_minutes", Value: value})
-		if err == nil {
-			t.Fatalf("SetConfig(heartbeat_minutes %s) error = nil, want conflict error", value)
-		}
-		if !strings.Contains(err.Error(), `refusing to modify cron job "heartbeat"`) ||
-			!strings.Contains(err.Error(), `owner="user"`) {
-			t.Fatalf("SetConfig(heartbeat_minutes %s) error = %v, want conflict error naming the job", value, err)
-		}
-	}
-
-	_, err := SetConfig(st, target, SetOptions{Key: "schedule.timezone", Value: "America/Sao_Paulo"})
-	if err == nil || !strings.Contains(err.Error(), `refusing to modify cron job "heartbeat"`) {
-		t.Fatalf("SetConfig(timezone) error = %v, want heartbeat conflict error", err)
-	}
-
-	after, err := st.Orch().GetCronJobByTitle("heartbeat")
-	if err != nil {
-		t.Fatalf("get heartbeat: %v", err)
-	}
-	if !reflect.DeepEqual(before, after) {
-		t.Errorf("user heartbeat job changed:\nbefore %+v\nafter  %+v", before, after)
 	}
 }
 
@@ -1194,91 +1082,6 @@ func TestEditOpencodeAcceptsValidChange(t *testing.T) {
 	}
 	if got := readOpencode(t, ws); got != edited {
 		t.Errorf("edited content not kept:\n%s", got)
-	}
-}
-
-// TestApplyRefusesConcurrentUserJobOnUpsert: a user job that grabs the
-// capability title after planning must block the conditional upsert.
-func TestApplyRefusesConcurrentUserJobOnUpsert(t *testing.T) {
-	ws := createRuntimeAgent(t, `{"schedule": {"timezone": "UTC"}}`)
-	st := openRuntimeStore(t, ws)
-	target := runtimeAgent(t, "valet")
-
-	current, err := LoadConfig(st, target)
-	if err != nil {
-		t.Fatalf("LoadConfig() error: %v", err)
-	}
-	res, err := planSet(st, target, "schedule.heartbeat_minutes", "30", current)
-	if err != nil {
-		t.Fatalf("planSet() error: %v", err)
-	}
-	if len(res.Jobs) != 1 || res.Jobs[0].Action != "upsert" || res.Jobs[0].Title != "heartbeat" {
-		t.Fatalf("staged jobs = %+v, want one heartbeat upsert", res.Jobs)
-	}
-
-	// Concurrent `acolyte cron` grabs the title between plan and apply.
-	userJob := addUserCronJob(t, st, orch.CronJob{
-		Title: "heartbeat", Owner: "user", Kind: "prompt", Prompt: "hi",
-		Spec: "@every 1h", AgentTarget: "valet", Timezone: "UTC",
-		Enabled: true, NextRunAt: ptrTime(time.Now().UTC().Add(time.Hour)),
-	})
-
-	err = res.apply(st, target)
-	if err == nil || !strings.Contains(err.Error(), `refusing to modify cron job "heartbeat"`) {
-		t.Fatalf("apply() error = %v, want heartbeat conflict error", err)
-	}
-	after, err := st.Orch().GetCronJobByTitle("heartbeat")
-	if err != nil {
-		t.Fatalf("get heartbeat: %v", err)
-	}
-	if !reflect.DeepEqual(userJob, after) {
-		t.Errorf("user heartbeat job changed:\nbefore %+v\nafter  %+v", userJob, after)
-	}
-}
-
-// TestApplyRefusesConcurrentUserJobOnDelete: replacing the capability job
-// with a user job after planning a removal must block the conditional delete.
-func TestApplyRefusesConcurrentUserJobOnDelete(t *testing.T) {
-	ws := createRuntimeAgent(t, `{"schedule": {"timezone": "UTC"}}`)
-	st := openRuntimeStore(t, ws)
-	target := runtimeAgent(t, "valet")
-
-	// Create the real capability job first.
-	if _, err := SetConfig(st, target, SetOptions{Key: "schedule.heartbeat_minutes", Value: "60"}); err != nil {
-		t.Fatalf("SetConfig(60) error: %v", err)
-	}
-	current, err := LoadConfig(st, target)
-	if err != nil {
-		t.Fatalf("LoadConfig() error: %v", err)
-	}
-	res, err := planSet(st, target, "schedule.heartbeat_minutes", "0", current)
-	if err != nil {
-		t.Fatalf("planSet() error: %v", err)
-	}
-	if len(res.Jobs) != 1 || res.Jobs[0].Action != "delete" {
-		t.Fatalf("staged jobs = %+v, want one heartbeat delete", res.Jobs)
-	}
-
-	// Concurrent replacement of the capability job with a user job.
-	if err := st.Orch().DeleteCronJob("heartbeat"); err != nil {
-		t.Fatalf("remove capability job: %v", err)
-	}
-	userJob := addUserCronJob(t, st, orch.CronJob{
-		Title: "heartbeat", Owner: "user", Kind: "prompt", Prompt: "hi",
-		Spec: "@every 1h", AgentTarget: "valet", Timezone: "UTC",
-		Enabled: true, NextRunAt: ptrTime(time.Now().UTC().Add(time.Hour)),
-	})
-
-	err = res.apply(st, target)
-	if err == nil || !strings.Contains(err.Error(), `refusing to modify cron job "heartbeat"`) {
-		t.Fatalf("apply() error = %v, want heartbeat conflict error", err)
-	}
-	after, err := st.Orch().GetCronJobByTitle("heartbeat")
-	if err != nil {
-		t.Fatalf("get heartbeat: %v", err)
-	}
-	if !reflect.DeepEqual(userJob, after) {
-		t.Errorf("user heartbeat job changed:\nbefore %+v\nafter  %+v", userJob, after)
 	}
 }
 

@@ -27,12 +27,12 @@ Prints the effective config as JSON in the `acolyte new --config` shape:
 | `memory-access/learn/export` | `orch_settings` (`memory.*`); the `dream` job is the source of truth for `memory-learn` when present |
 | `communication.channels`, `communication.telegram.allowed_users`, `communication.telegram.still_processing_after` | `comm_tg_settings` |
 | `communication.board` | `orch_settings.communication.board` + the board skill/marker artifacts |
-| `schedule.timezone` | `orch_settings.schedule.timezone`, falling back to the dream/heartbeat job timezone |
-| `schedule.heartbeat_minutes` | the `heartbeat` job (`args.interval`, then its `@every <n>m` spec) |
+| `schedule.timezone` | `orch_settings.schedule.timezone`, falling back to the dream job timezone |
 
 Missing settings report the `acolyte new --config` defaults (agent `build`, channels
-`["telegram"]`, no memory modules, heartbeat `0`). `--json` prints one compact line; without it
-the JSON is indented.
+`["telegram"]`, no memory modules). `--json` prints one compact line; without it
+the JSON is indented. The default `daily-check-in` prompt job is an ordinary user cron job and is
+not part of `config get`.
 
 ## `set`
 
@@ -46,9 +46,8 @@ Supported keys and their values:
 | `communication.channels` | JSON array of channels (v0: `telegram` only; `[]` disables all channels) | `comm_tg_settings.channels` |
 | `communication.telegram.allowed_users` | JSON array **or** comma-separated list | normalized (trimmed, empties dropped, deduped) into `comm_tg_settings.telegram.allowed_users` |
 | `communication.telegram.still_processing_after` | Go duration (`15m`, `1h`) or `off` | positive duration, or `off` to disable the slow-turn notice; default `15m` |
-| `communication.board` | `{"mode":"skill"\|"disable","args":{"heartbeat":bool}}` or `null` | stores `orch_settings.communication.board`; `skill` installs `.agents/skills/board/SKILL.md` + `AGENTS.md`/`.acolyte/CONFIG.md` markers; `args.heartbeat:true` adds the `.acolyte/HEARTBEAT.md` block; `disable` removes them but does not block invites or pings |
-| `schedule.timezone` | IANA name (or empty to clear) | `orch_settings.schedule.timezone`; existing `dream`/`heartbeat` jobs get the new timezone and a recomputed `next_run_at` |
-| `schedule.heartbeat_minutes` | integer `>= 0` | `0` deletes the `heartbeat` job; `>0` upserts it as `@every <n>m` with `args {"interval": n}` |
+| `communication.board` | `{"mode":"skill"\|"disable"}` or `null` | stores `orch_settings.communication.board`; `skill` installs `.agents/skills/board/SKILL.md` + `AGENTS.md`/`.acolyte/CONFIG.md` markers; `disable` removes them but does not block invites or pings |
+| `schedule.timezone` | IANA name (or empty to clear) | `orch_settings.schedule.timezone`; the existing `dream` job gets the new timezone and a recomputed `next_run_at` |
 | `memory-learn` | `{"mode":"simple-dreaming","args":{"days":N}}` or `null` | `null` deletes the `dream` job and `memory.learn`; otherwise upserts `dream` as `@every <N*24>h` with `args {"days": N}` and stores `memory.learn` |
 | `memory-load` | `{"mode":"default"}` or `null` | `{"mode":"default"}` ensures exactly `.acolyte/*.md` is present in the `opencode.jsonc` `instructions` array and stores `memory.load`; `null` removes only that entry and deletes the setting (native baseline) |
 | `memory-access`, `memory-export` | JSON object or `null` | `orch_settings` only; `null` deletes the setting (native baseline) |
@@ -56,7 +55,7 @@ Supported keys and their values:
 Guarantees:
 
 - **Validate first, write second.** The key/value is parsed, the v0 mode/arg rules run, and the
-  *whole* effective config is validated (including "timezone required while heartbeat/dream run")
+  *whole* effective config is validated (including "timezone required while dream runs")
   before a single byte or row changes. Unknown keys and values fail with the list of supported
   keys.
 - **`--dry-run` writes nothing.** It prints a unified diff for `opencode.jsonc` (including the
@@ -69,8 +68,12 @@ Guarantees:
   temp-file + rename.
 - **Idempotent.** Re-setting the same value reports `no changes` and does not reset a job's
   `next_run_at`.
+- **Heartbeat removed (breaking change).** `schedule.heartbeat_minutes` and
+  `communication.board.args.heartbeat` are no longer accepted (`unknown field`). Legacy heartbeat
+  routine jobs are deleted on adoption or cron service startup; a user-authored
+  `.acolyte/HEARTBEAT.md` is left untouched and inert.
 - **Capability titles are not trusted.** Cron titles are not reserved: `set` verifies that an
-  existing `dream`/`heartbeat` job has the expected owner, kind, and routine before touching it,
+  existing `dream` job has the expected owner, kind, and routine before touching it,
   and refuses (naming the job) to delete or rewrite a user job that merely shares the title. The
   identity check is repeated inside the same SQL statement as the write, so a job created
   concurrently under the title is never overwritten or deleted either. `get` ignores such a job
@@ -136,9 +139,6 @@ acolyte config valet get
 acolyte config valet set engine.model openrouter/anthropic/claude-sonnet-4 --dry-run
 acolyte config valet set engine.model openrouter/anthropic/claude-sonnet-4
 
-# Enable the heartbeat (timezone already set at creation)
-acolyte config valet set schedule.heartbeat_minutes 30
-
 # Turn learning on/off
 acolyte config valet set memory-learn '{"mode":"simple-dreaming","args":{"days":7}}'
 acolyte config valet set memory-learn null
@@ -155,7 +155,6 @@ acolyte config valet set communication.channels '[]'   # disable channels
 
 # Internal board awareness
 acolyte config valet set communication.board '{"mode":"skill"}'
-acolyte config valet set communication.board '{"mode":"skill","args":{"heartbeat":true}}' --dry-run
 acolyte config valet set communication.board '{"mode":"disable"}'
 
 # Secrets provenance

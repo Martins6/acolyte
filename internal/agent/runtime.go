@@ -28,7 +28,6 @@ func SupportedSetKeys() []string {
 		"communication.telegram.still_processing_after",
 		"communication.board",
 		"schedule.timezone",
-		"schedule.heartbeat_minutes",
 		"memory-learn",
 		"memory-load",
 		"memory-access",
@@ -47,8 +46,7 @@ type capabilityJob struct {
 }
 
 var (
-	dreamCapability     = capabilityJob{title: "dream", owner: "memory-learn", kind: "routine", routine: "dream"}
-	heartbeatCapability = capabilityJob{title: "heartbeat", owner: "heartbeat", kind: "routine", routine: "heartbeat"}
+	dreamCapability = capabilityJob{title: "dream", owner: "memory-learn", kind: "routine", routine: "dream"}
 )
 
 // capabilityByTitle maps a staged JobChange title back to its capability
@@ -57,8 +55,6 @@ func capabilityByTitle(title string) (capabilityJob, bool) {
 	switch title {
 	case dreamCapability.title:
 		return dreamCapability, true
-	case heartbeatCapability.title:
-		return heartbeatCapability, true
 	default:
 		return capabilityJob{}, false
 	}
@@ -98,7 +94,7 @@ func (c capabilityJob) conflictError(job orch.CronJob) error {
 // LoadConfig assembles the effective runtime config of a registered agent:
 // identity from the registry, engine from opencode.jsonc, and memory,
 // communication, and schedule from the per-agent store (settings + the
-// dream/heartbeat jobs, which are the source of truth when present).
+// dream job, which is the source of truth when present).
 func LoadConfig(st *store.Store, a registry.Agent) (Config, error) {
 	model, agentID, _, err := readEngine(a.Workspace)
 	if err != nil {
@@ -147,10 +143,10 @@ func LoadConfig(st *store.Store, a registry.Agent) (Config, error) {
 	}
 	cfg.Communication.Board = board
 
-	// Cron titles are not reserved: a user job may hold "dream" or
-	// "heartbeat". Only a job with the expected owner/kind/routine counts as
-	// the capability, so `get` never misreports a user job (conflicts are
-	// ignored here and rejected by the mutation paths below).
+	// Cron titles are not reserved: a user job may hold "dream". Only a job
+	// with the expected owner/kind/routine counts as the capability, so `get`
+	// never misreports a user job (conflicts are ignored here and rejected by
+	// the mutation paths below).
 	dream, dreamState, err := fetchCapabilityJob(orchStore, dreamCapability)
 	if err != nil {
 		return Config{}, err
@@ -162,27 +158,16 @@ func LoadConfig(st *store.Store, a registry.Agent) (Config, error) {
 		}
 	}
 
-	heartbeat, heartbeatState, err := fetchCapabilityJob(orchStore, heartbeatCapability)
-	if err != nil {
-		return Config{}, err
-	}
-
 	timezone := ""
 	if raw, ok, err := orchStore.GetSetting("schedule.timezone"); err != nil {
 		return Config{}, err
 	} else if ok {
 		timezone = strings.TrimSpace(raw)
 	}
-	if timezone == "" && heartbeatState == jobMatches {
-		timezone = strings.TrimSpace(heartbeat.Timezone)
-	}
 	if timezone == "" && dreamState == jobMatches {
 		timezone = strings.TrimSpace(dream.Timezone)
 	}
 	cfg.Schedule.Timezone = timezone
-	if heartbeatState == jobMatches {
-		cfg.Schedule.HeartbeatMinutes = heartbeatMinutes(heartbeat)
-	}
 
 	if cfg.Communication.Telegram.AllowedUsers == nil {
 		cfg.Communication.Telegram.AllowedUsers = []string{}
@@ -350,7 +335,7 @@ func planSet(st *store.Store, a registry.Agent, key, value string, current Confi
 				Module: "orch", Key: "communication.board", Value: desiredJSON,
 			})
 		}
-		changes, err := workspace.PlanBoardArtifacts(a.Workspace, desired.Mode == "skill", desired.Heartbeat())
+		changes, err := workspace.PlanBoardArtifacts(a.Workspace, desired.Mode == "skill")
 		if err != nil {
 			return nil, err
 		}
@@ -377,10 +362,10 @@ func planSet(st *store.Store, a registry.Agent, key, value string, current Confi
 		} else if !ok || strings.TrimSpace(stored) != timezone {
 			res.Settings = append(res.Settings, SettingChange{Module: "orch", Key: "schedule.timezone", Value: timezone})
 		}
-		// A timezone change re-times the existing routine jobs and their
-		// next run, matching the parser/nextRun pattern used by `new`.
-		// A user job holding a capability title is never rewritten.
-		for _, cap := range []capabilityJob{dreamCapability, heartbeatCapability} {
+		// A timezone change re-times the existing routine job and its next
+		// run, matching the parser/nextRun pattern used by `new`. A user job
+		// holding a capability title is never rewritten.
+		for _, cap := range []capabilityJob{dreamCapability} {
 			job, state, err := fetchCapabilityJob(orchStore, cap)
 			if err != nil {
 				return nil, err
@@ -398,20 +383,6 @@ func planSet(st *store.Store, a registry.Agent, key, value string, current Confi
 			job.Timezone = timezone
 			job.NextRunAt = next
 			res.Jobs = append(res.Jobs, JobChange{Action: "upsert", Title: cap.title, Job: job})
-		}
-
-	case "schedule.heartbeat_minutes":
-		minutes, err := strconv.Atoi(strings.TrimSpace(value))
-		if err != nil {
-			return nil, fmt.Errorf("config: schedule.heartbeat_minutes must be an integer (got %q)", value)
-		}
-		if minutes < 0 {
-			return nil, fmt.Errorf("config: schedule.heartbeat_minutes must be >= 0")
-		}
-		res.Before, res.After = current.Schedule.HeartbeatMinutes, minutes
-		proposed.Schedule.HeartbeatMinutes = minutes
-		if err := planHeartbeat(res, st.Orch(), a.Name, minutes, proposed.Schedule.Timezone); err != nil {
-			return nil, err
 		}
 
 	case "memory-learn":
@@ -473,7 +444,7 @@ func planSet(st *store.Store, a registry.Agent, key, value string, current Confi
 	}
 
 	// Validate the whole proposed config last so cross-key rules (timezone
-	// required while heartbeat/dream run, v0 modes) gate every plan.
+	// required while dream runs, v0 modes) gate every plan.
 	if err := proposed.Validate(); err != nil {
 		return nil, err
 	}
@@ -538,45 +509,6 @@ func planCommSetting(res *SetResult, get func(string) (string, bool, error), key
 	if !ok || stored != desired {
 		res.Settings = append(res.Settings, SettingChange{Module: "comm_tg", Key: key, Value: desired})
 	}
-	return nil
-}
-
-func planHeartbeat(res *SetResult, orchStore *orch.Store, agentName string, minutes int, timezone string) error {
-	heartbeat, state, err := fetchCapabilityJob(orchStore, heartbeatCapability)
-	if err != nil {
-		return err
-	}
-	if state == jobConflicts {
-		return heartbeatCapability.conflictError(heartbeat)
-	}
-	exists := state == jobMatches
-	if minutes == 0 {
-		if exists {
-			res.Jobs = append(res.Jobs, JobChange{Action: "delete", Title: "heartbeat"})
-		}
-		return nil
-	}
-	spec := fmt.Sprintf("@every %dm", minutes)
-	next, err := nextRun(spec, timezone)
-	if err != nil {
-		return err
-	}
-	desired := orch.CronJob{
-		Title:       "heartbeat",
-		Owner:       "heartbeat",
-		Kind:        "routine",
-		Spec:        spec,
-		Routine:     "heartbeat",
-		RoutineArgs: mustJSON(map[string]int{"interval": minutes}),
-		AgentTarget: agentName,
-		Timezone:    timezone,
-		Enabled:     true,
-		NextRunAt:   next,
-	}
-	if exists && sameCapabilityJob(heartbeat, desired) {
-		return nil // keep the existing schedule (and its next_run_at)
-	}
-	res.Jobs = append(res.Jobs, JobChange{Action: "upsert", Title: "heartbeat", Job: desired})
 	return nil
 }
 
@@ -965,24 +897,7 @@ func readSettingList(get func(string) (string, bool, error), key string, fallbac
 	return values, nil
 }
 
-var (
-	heartbeatSpecPattern = regexp.MustCompile(`^@every (\d+)m$`)
-	dreamSpecPattern     = regexp.MustCompile(`^@every (\d+)h$`)
-)
-
-// heartbeatMinutes reads the interval from a heartbeat job's args, falling
-// back to its @every spec.
-func heartbeatMinutes(job orch.CronJob) int {
-	if value, ok := routineIntArg(job, "interval"); ok && value > 0 {
-		return value
-	}
-	if match := heartbeatSpecPattern.FindStringSubmatch(job.Spec); match != nil {
-		if value, err := strconv.Atoi(match[1]); err == nil && value > 0 {
-			return value
-		}
-	}
-	return 0
-}
+var dreamSpecPattern = regexp.MustCompile(`^@every (\d+)h$`)
 
 // dreamDays reads the interval from a dream job's args, falling back to its
 // @every spec (days*24 hours).

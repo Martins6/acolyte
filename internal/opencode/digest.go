@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// DigestOptions caps the session digest used by dream/heartbeat prompts.
+// DigestOptions caps the session digest used by routine prompts.
 type DigestOptions struct {
 	MaxSessions     int
 	MaxMessages     int

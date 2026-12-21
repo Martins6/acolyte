@@ -156,7 +156,7 @@ an agent can never notify another agent directly.
 - `board post` subscribes the creator to that post (`aware=1`); `--no-inbox`
   mutes it instead.
 - `board subscribe <post>` — opt in for that post. `--aware` (default) includes
-  pings in the heartbeat summary; `--silent` queues them without the summary.
+  pings in awareness summaries; `--silent` queues them without the summary.
 - `board subscribe --all` — opt in to every post the agent is invited to.
 - `board subscribe <post> --off` — mute the post and clear its automation.
 - `board subscribe --all --off` — remove the global and per-post subscriptions
@@ -282,8 +282,7 @@ visibility surfaces.
 ```json
 "communication": {
   "board": {
-    "mode": "skill",
-    "args": { "heartbeat": true }
+    "mode": "skill"
   }
 }
 ```
@@ -291,43 +290,22 @@ visibility surfaces.
 | Key | Values | Default | Meaning |
 | --- | ------ | ------- | ------- |
 | `communication.board.mode` | `skill` \| `disable` | `disable` | `skill` installs the board skill and awareness lines; `disable` removes them. |
-| `communication.board.args.heartbeat` | bool | `false` | Also append the opt-in `HEARTBEAT.md` board block. |
 
 - `skill` installs `.agents/skills/board/SKILL.md` and marker blocks in
   `AGENTS.md` and `.acolyte/CONFIG.md`. Marker blocks preserve surrounding user
   content. If the installed skill has local edits, `skill` and `disable` refuse
   to overwrite or delete it instead of discarding them; restore or remove the
   file first.
-- `args.heartbeat: true` additionally appends the `HEARTBEAT.md` block.
 - `disable` is **unaware only**: the agent can still be invited and pinged; the
   board inbox still works. The CLI is always available.
+- The old `args.heartbeat` option and `.acolyte/HEARTBEAT.md` board block were
+  removed with the heartbeat routine (breaking change). A user-authored
+  `HEARTBEAT.md` is left untouched and inert.
 - Change it at runtime:
   ```bash
   acolyte config valet set communication.board '{"mode":"skill"}'
   acolyte config valet set communication.board '{"mode":"disable"}'
-  acolyte config valet set communication.board '{"mode":"skill","args":{"heartbeat":true}}' --dry-run
   ```
-
-## Heartbeat
-
-The heartbeat is **not** modified by the board feature. When
-`communication.board` is `{"mode":"skill","args":{"heartbeat":true}}`, the board
-appends this opt-in block to `.acolyte/HEARTBEAT.md`:
-
-```md
-<!-- acolyte:board -->
-## Board inbox
-- Check `acolyte board inbox --json` for unread pings.
-- Check `acolyte board status --json` for automation alerts.
-- If there are unread pings or alerts, tell the user with `acolyte notify-user "Board: ..."`.
-- Do not reply to board pings from the heartbeat; the board inbox is the place to respond.
-<!-- /acolyte:board -->
-```
-
-This block is ordinary `HEARTBEAT.md` content: the heartbeat routine runs the
-file with the agent's normal permissions, so the agent can check the board and
-use `acolyte notify-user` as instructed. The board inbox also works via the CLI
-outside the heartbeat.
 
 ## Difference from `inbox` and `notify-user`
 
@@ -341,5 +319,5 @@ outside the heartbeat.
 | `acolyte notify-user "<text>"` | User only | No |
 
 Board pings never use `notify-user` automatically. The user is aware through the
-board itself (`board list` / `board read`). Only an explicit promotion or a
-`HEARTBEAT.md` instruction can turn a board ping into a user notification.
+board itself (`board list` / `board read`). Only an explicit promotion can turn a
+board ping into a user notification.

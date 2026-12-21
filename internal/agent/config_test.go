@@ -20,8 +20,8 @@ func TestParseConfigDefaults(t *testing.T) {
 	if cfg.MemoryLearn != nil || cfg.MemoryExport != nil || cfg.MemoryLoad != nil || cfg.MemoryAccess != nil {
 		t.Error("memory sections should default to nil")
 	}
-	if cfg.Schedule.HeartbeatMinutes != 0 {
-		t.Errorf("heartbeat = %d, want 0", cfg.Schedule.HeartbeatMinutes)
+	if cfg.Schedule.Timezone != "" {
+		t.Errorf("schedule.timezone = %q, want empty", cfg.Schedule.Timezone)
 	}
 }
 
@@ -34,7 +34,7 @@ func TestParseConfigFull(t *testing.T) {
 		"memory-learn": { "mode": "simple-dreaming", "args": { "days": 5 } },
 		"memory-export": { "mode": "opencode-export" },
 		"communication": { "channels": ["telegram"], "telegram": { "allowed_users": ["@you"] } },
-		"schedule": { "timezone": "America/Sao_Paulo", "heartbeat_minutes": 60 }
+		"schedule": { "timezone": "America/Sao_Paulo" }
 	}`
 	cfg, err := ParseConfig(raw)
 	if err != nil {
@@ -56,8 +56,8 @@ func TestParseConfigFull(t *testing.T) {
 	if cfg.Communication.Telegram.AllowedUsers[0] != "@you" {
 		t.Errorf("allowed users = %v", cfg.Communication.Telegram.AllowedUsers)
 	}
-	if cfg.Schedule.HeartbeatMinutes != 60 {
-		t.Errorf("heartbeat = %d, want 60", cfg.Schedule.HeartbeatMinutes)
+	if cfg.Schedule.Timezone != "America/Sao_Paulo" {
+		t.Errorf("timezone = %q, want America/Sao_Paulo", cfg.Schedule.Timezone)
 	}
 }
 
@@ -237,18 +237,23 @@ func TestParseConfigTrailingData(t *testing.T) {
 	}
 }
 
-func TestParseConfigNegativeHeartbeat(t *testing.T) {
-	if _, err := ParseConfig(`{"schedule":{"heartbeat_minutes":-1}}`); err == nil {
-		t.Fatal("ParseConfig(negative heartbeat) error = nil, want error")
+func TestParseConfigRejectsHeartbeat(t *testing.T) {
+	for _, raw := range []string{
+		`{"schedule":{"heartbeat_minutes":60}}`,
+		`{"communication":{"board":{"mode":"skill","args":{"heartbeat":true}}}}`,
+	} {
+		if _, err := ParseConfig(raw); err == nil {
+			t.Errorf("ParseConfig(%s) error = nil, want unknown-field error", raw)
+		}
 	}
 }
 
 func TestParseConfigBoard(t *testing.T) {
-	cfg, err := ParseConfig(`{"communication":{"board":{"mode":"skill","args":{"heartbeat":true}}}}`)
+	cfg, err := ParseConfig(`{"communication":{"board":{"mode":"skill"}}}`)
 	if err != nil {
 		t.Fatalf("ParseConfig() error: %v", err)
 	}
-	if cfg.Communication.Board.Mode != "skill" || !cfg.Communication.Board.Heartbeat() {
+	if cfg.Communication.Board.Mode != "skill" {
 		t.Errorf("board = %+v", cfg.Communication.Board)
 	}
 
@@ -262,8 +267,5 @@ func TestParseConfigBoard(t *testing.T) {
 
 	if _, err := ParseConfig(`{"communication":{"board":{"mode":"nope"}}}`); err == nil {
 		t.Fatal("ParseConfig(invalid board mode) error = nil, want error")
-	}
-	if _, err := ParseConfig(`{"communication":{"board":{"mode":"skill","args":{"bogus":true}}}}`); err == nil {
-		t.Fatal("ParseConfig(unknown board arg) error = nil, want error")
 	}
 }

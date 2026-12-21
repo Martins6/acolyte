@@ -4,7 +4,7 @@
 `acolyte cron list` — to see every scheduled job regardless of who registered it.
 
 ## Job model (owner × kind)
-- **`owner`** — who registered it (`user` | `memory-learn` | `heartbeat` | `comm` | …). Attribution +
+- **`owner`** — who registered it (`user` | `memory-learn` | `comm` | …). Attribution +
   grouping only; does not affect execution.
 - **`kind`** — what runs when it fires: **`prompt` | `shell` | `routine`**.
 
@@ -27,27 +27,38 @@
 - **Actions are mutually exclusive**: `--prompt` | `--shell` | `--routine`.
 
 ## Routines (`routine` kind)
-Named, headless behaviors registered by modules (`dream`, `heartbeat`) with an argument schema. See
+Named, headless behaviors registered by modules (`dream`) with an argument schema. See
 the [routines catalog](../README.md#routines) and `acolyte cron routine-list`.
 
 - **`dream`** — reviews recent sessions and conservatively writes persona/skill memory. Direct write by
   default; `--dry-run` makes the prompt proposal-only and audits any changed paths in `mem_dreams`.
   Both phases run under a session-scoped permission ruleset: analysis is read-only; the writer may
-  edit only `.acolyte/*.md` (not `HEARTBEAT.md` or `WORKSPACE.md`) and `.agents/skills/<id>/SKILL.md`.
-- **`heartbeat`** — a plain cron routine: each fire creates a fresh session in the agent's
-  workspace, runs a minimal prompt built from `.acolyte/HEARTBEAT.md`, and lets the agent execute
-  those instructions with its normal permissions and tools. It does not digest the user's session,
-  does not parse a reply, and does not deliver anything itself.
+  edit only `.acolyte/*.md` (not `WORKSPACE.md` or a legacy `HEARTBEAT.md`) and `.agents/skills/<id>/SKILL.md`.
 
 Routine turns apply their rules with `PATCH /api/session/{id}` before the turn and restore the
 previous session rules afterwards. OpenCode evaluates session rules after the agent's rules
 (last match wins), so this is an enforced tool boundary rather than prompt guidance.
 
-Routine output returns empty so cron does not double-notify; `heartbeat` reaches the user only when
-the agent runs `acolyte notify-user` (or another normal tool) as `HEARTBEAT.md` instructs. Routine
-jobs default both success and failure routing to `log` (internal); an explicit
-`--on-success`/`--on-failure` can still choose `inbox` or `notify-user`. Routine jobs always run in
-`cron:<job ID>` and reject `--session-id`, even if a stored row carries one.
+Routine output returns empty so cron does not double-notify. Routine jobs default both success and
+failure routing to `log` (internal); an explicit `--on-success`/`--on-failure` can still choose
+`inbox` or `notify-user`. Routine jobs always run in `cron:<job ID>` and reject `--session-id`, even
+if a stored row carries one.
+
+## Default daily check-in
+
+`acolyte new` bakes one ordinary `prompt` job titled `daily-check-in`, owned by `user`, scheduled
+`0 15 * * *` in the configured `schedule.timezone` (falling back to the local timezone captured at
+creation when unset). Its prompt tells the agent to review the last 24 hours, err on silence when
+nothing is genuinely interesting, and otherwise only send a short message with `acolyte notify-user`
+asking whether to act — never executing, editing, posting, or taking action without explicit user
+confirmation. `--on-success log` prevents the model's no-op reply from being delivered; the agent
+notifies the user itself only when proposing something. Users can add more automations with
+`acolyte cron` or by asking the agent.
+
+**Heartbeat removed (breaking change).** The old `heartbeat` routine, `schedule.heartbeat_minutes`
+setting, `HEARTBEAT.md` scaffold, and board `args.heartbeat` block are gone. On adoption and cron
+service startup, leftover `kind=routine` jobs with `routine=heartbeat` are deleted. A user-authored
+`.acolyte/HEARTBEAT.md` is left untouched and inert.
 
 ## CLI
 ```bash
@@ -61,9 +72,9 @@ acolyte cron rm <title>        # remove a job (target-aware when titles collide)
 acolyte cron tick              # run one due-job pass (testing/debugging)
 ```
 
-`acolyte cron list` shows every job with its `owner`/`kind`, so capability-owned jobs (dream/heartbeat)
-are visible alongside user tasks. Routine jobs show `routine:<name>` in the prompt column; prompt jobs
-show `prompt:<text>`.
+`acolyte cron list` shows every job with its `owner`/`kind`, so capability-owned jobs (dream) and the
+default `daily-check-in` are visible alongside user tasks. Routine jobs show `routine:<name>` in the
+prompt column; prompt jobs show `prompt:<text>`.
 
 ## Delivery
 
