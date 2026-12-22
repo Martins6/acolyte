@@ -350,7 +350,7 @@ func planSet(st *store.Store, a registry.Agent, key, value string, current Confi
 				Module: "orch", Key: "communication.board", Value: desiredJSON,
 			})
 		}
-		changes, err := workspace.PlanBoardArtifacts(a.Workspace, desired.Mode == "skill", desired.Heartbeat())
+		changes, err := workspace.PlanBoardArtifacts(a.Workspace, desired.Mode == "skill")
 		if err != nil {
 			return nil, err
 		}

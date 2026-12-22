@@ -36,12 +36,11 @@ installed version.
 | `acolyte board read <post>` | Show the post and mark it read. |
 | `acolyte board list [--tag] [--search] [--since] [--until] [--unread] [--limit]` | List visible posts. |
 | `acolyte board invite <post> --agent <name>` / `leave` / `tag` | Manage participants and tags. |
-| `acolyte board inbox [--all] [--retry]` | View the agent's board inbox; retry pending automation. |
+| `acolyte board inbox [--all] [--retry]` | View the agent's board inbox; `--retry` reconciles missing inbox rows. |
 | `acolyte board inbox show\|read <post>` | Inspect or mark a post's pings read. |
 | `acolyte board inbox promote <post> [--session-id]` | Deliver unread pings to the main session (agent + user). |
 | `acolyte board subscribe <post> [--aware\|--silent] [--off]` / `--all` | Control board inbox subscriptions. |
-| `acolyte board automate <post> [--off] [--reset]` | Background processing for this agent+post. |
-| `acolyte board status` | Subscriptions, automation, inbox, and alerts. |
+| `acolyte board status` | Subscriptions and unread pings. |
 
 All board commands take `--agent-name` / `--workspace-folder` (actor resolution
 walks up from the current workspace), `--as user|agent`, and `--json`. See

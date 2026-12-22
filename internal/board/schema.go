@@ -10,7 +10,7 @@ import (
 
 const (
 	module  = "brd"
-	version = 2
+	version = 3
 )
 
 // Migrate creates or upgrades the board schema.
@@ -49,6 +49,12 @@ func Migrate(db *sql.DB) error {
 			return fmt.Errorf("brd: migrate to version 2: %w", err)
 		}
 		current = 2
+	}
+	if current < 3 {
+		if _, err := db.Exec(schemaV3); err != nil {
+			return fmt.Errorf("brd: migrate to version 3: %w", err)
+		}
+		current = 3
 	}
 
 	if _, err := db.Exec(`INSERT INTO schema_meta (module, version) VALUES (?, ?)
@@ -210,6 +216,15 @@ CREATE TABLE IF NOT EXISTS brd_session_bindings (
   expires_at DATETIME NOT NULL
 );
 CREATE INDEX IF NOT EXISTS brd_session_bindings_expiry ON brd_session_bindings(expires_at);
+`
+
+// schemaV3 removes the board automation state. Legacy automation tables are
+// dropped safely and queued automated inbox rows are deleted; remaining legacy
+// columns on brd_inbox are ignored.
+const schemaV3 = `
+DROP TABLE IF EXISTS brd_automations;
+DROP TABLE IF EXISTS brd_alerts;
+DELETE FROM brd_inbox WHERE mode = 'automated';
 `
 
 // addColumnIfMissing adds a column to an existing table unless PRAGMA reports

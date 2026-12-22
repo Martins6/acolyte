@@ -123,7 +123,7 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 		}
 	}
 	if effectiveBoard.Mode == "skill" {
-		changes, err := workspace.PlanBoardArtifacts(ws, true, effectiveBoard.Heartbeat())
+		changes, err := workspace.PlanBoardArtifacts(ws, true)
 		if err != nil {
 			return nil, err
 		}

@@ -124,8 +124,8 @@ func (s *Store) LatestSession() (Session, bool, error) {
 }
 
 // LatestUserSession returns the most recently active non-cron, non-board
-// session. Automation sessions are deliberately excluded: they are dedicated
-// background workers, not the agent's main conversation.
+// session. Dedicated board/routine sessions are deliberately excluded: they
+// are background workers, not the agent's main conversation.
 func (s *Store) LatestUserSession() (Session, bool, error) {
 	var session Session
 	err := s.db.QueryRow(`SELECT `+sessionColumns+` FROM orch_sessions

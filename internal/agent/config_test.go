@@ -244,11 +244,11 @@ func TestParseConfigNegativeHeartbeat(t *testing.T) {
 }
 
 func TestParseConfigBoard(t *testing.T) {
-	cfg, err := ParseConfig(`{"communication":{"board":{"mode":"skill","args":{"heartbeat":true}}}}`)
+	cfg, err := ParseConfig(`{"communication":{"board":{"mode":"skill"}}}`)
 	if err != nil {
 		t.Fatalf("ParseConfig() error: %v", err)
 	}
-	if cfg.Communication.Board.Mode != "skill" || !cfg.Communication.Board.Heartbeat() {
+	if cfg.Communication.Board.Mode != "skill" {
 		t.Errorf("board = %+v", cfg.Communication.Board)
 	}
 
@@ -263,7 +263,7 @@ func TestParseConfigBoard(t *testing.T) {
 	if _, err := ParseConfig(`{"communication":{"board":{"mode":"nope"}}}`); err == nil {
 		t.Fatal("ParseConfig(invalid board mode) error = nil, want error")
 	}
-	if _, err := ParseConfig(`{"communication":{"board":{"mode":"skill","args":{"bogus":true}}}}`); err == nil {
-		t.Fatal("ParseConfig(unknown board arg) error = nil, want error")
+	if _, err := ParseConfig(`{"communication":{"board":{"mode":"skill","args":{"heartbeat":true}}}}`); err == nil {
+		t.Fatal("ParseConfig(removed board args) error = nil, want error")
 	}
 }
