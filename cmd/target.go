@@ -65,7 +65,7 @@ func verifySessionMapping(st *store.Store, sessionID string) error {
 }
 
 // verifyPromotionSession is verifySessionMapping plus a main-session check:
-// promotion must not run in a dedicated board automation or routine session.
+// promotion must not run in a dedicated board or routine session.
 func verifyPromotionSession(st *store.Store, sessionID string) error {
 	if err := verifySessionMapping(st, sessionID); err != nil {
 		return err
@@ -79,7 +79,7 @@ func verifyPromotionSession(st *store.Store, sessionID string) error {
 	}
 	switch {
 	case strings.HasPrefix(session.Thread, "board:"):
-		return fmt.Errorf("session %q is a board automation session; promotion needs a main session", sessionID)
+		return fmt.Errorf("session %q is a board session; promotion needs a main session", sessionID)
 	case strings.HasPrefix(session.Thread, "cron:"), strings.HasPrefix(session.Thread, "heartbeat:"):
 		return fmt.Errorf("session %q is a routine session; promotion needs a main session", sessionID)
 	}

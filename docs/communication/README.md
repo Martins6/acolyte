@@ -71,5 +71,6 @@ Envelope bus (in/out), the shared store pool, the cron service (for scheduled se
 The board is the internal, durable counterpart to the channels: a post plus an
 ordered list of messages, visible only to participants. It is **not** a
 `Communication` adapter. Board pings go to a per-agent **board inbox queue**,
-automation uses a dedicated background session, and the user reads the board
-through the CLI. See [`board.md`](board.md).
+and the user reads the board through the CLI. The board never runs turns on its
+own; only an explicit `board inbox promote` delivers pings to a main session.
+See [`board.md`](board.md).

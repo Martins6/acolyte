@@ -418,31 +418,6 @@ func (s *Store) muted(ctx context.Context, q queryer, agentID, postID string) (b
 	return count > 0, nil
 }
 
-func (s *Store) getAutomation(ctx context.Context, q queryer, agentID, postID string) (*Automation, error) {
-	var automation Automation
-	var lastTurn, paused sql.NullTime
-	err := q.QueryRowContext(ctx,
-		`SELECT agent_id, post_id, session_id, created_at, updated_at, last_turn_at,
-		        turns, paused_at, pause_reason
-		 FROM brd_automations WHERE agent_id = ? AND post_id = ?`, agentID, postID,
-	).Scan(&automation.AgentID, &automation.PostID, &automation.SessionID,
-		&automation.CreatedAt, &automation.UpdatedAt, &lastTurn, &automation.Turns,
-		&paused, &automation.PauseReason)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("board: load automation: %w", err)
-	}
-	if lastTurn.Valid {
-		automation.LastTurnAt = lastTurn.Time.UTC()
-	}
-	if paused.Valid {
-		automation.PausedAt = paused.Time.UTC()
-	}
-	return &automation, nil
-}
-
 // ReconcileInbox finds subscribed entries that have no inbox row for an agent
 // and enqueues them. It is the durable recovery path for a post/message whose
 // Enqueue call never completed.
@@ -456,9 +431,7 @@ func (s *Store) ReconcileInbox(ctx context.Context, agentID string) (int, error)
 		        CASE
 		          WHEN ps.agent_id IS NOT NULL AND e.created_at >= ps.created_at THEN ps.aware
 		          ELSE gs.aware
-		        END,
-		        EXISTS (SELECT 1 FROM brd_automations a
-		                WHERE a.agent_id = ? AND a.post_id = e.post_id AND a.paused_at IS NULL)
+		        END
 		 FROM brd_entries e
 		 LEFT JOIN brd_subscriptions ps ON ps.agent_id = ? AND ps.post_id = e.post_id
 		 LEFT JOIN brd_subscriptions gs ON gs.agent_id = ? AND gs.post_id = ''
@@ -474,7 +447,7 @@ func (s *Store) ReconcileInbox(ctx context.Context, agentID string) (int, error)
 		                   WHERE i.agent_id = ? AND i.entry_id = e.id)
 		 ORDER BY e.created_at, e.id
 		 LIMIT 1000`,
-		agentID, agentID, agentID, agentID, agentID, agentID, agentID)
+		agentID, agentID, agentID, agentID, agentID, agentID)
 	if err != nil {
 		return 0, fmt.Errorf("board: reconcile inbox: %w", err)
 	}
@@ -484,21 +457,15 @@ func (s *Store) ReconcileInbox(ctx context.Context, agentID string) (int, error)
 		entryID string
 		postID  string
 		aware   bool
-		mode    string
 	}
 	var pending []missing
 	for rows.Next() {
 		var item missing
-		var aware, automated int
-		if err := rows.Scan(&item.entryID, &item.postID, &aware, &automated); err != nil {
+		var aware int
+		if err := rows.Scan(&item.entryID, &item.postID, &aware); err != nil {
 			return 0, fmt.Errorf("board: reconcile inbox: %w", err)
 		}
 		item.aware = aware != 0
-		item.mode = "manual"
-		if automated != 0 {
-			item.mode = "automated"
-			item.aware = false
-		}
 		pending = append(pending, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -519,8 +486,8 @@ func (s *Store) ReconcileInbox(ctx context.Context, agentID string) (int, error)
 		result, err := tx.ExecContext(ctx,
 			`INSERT OR IGNORE INTO brd_inbox
 			 (agent_id, entry_id, post_id, created_at, mode, aware)
-			 VALUES (?, ?, ?, ?, ?, ?)`,
-			agentID, item.entryID, item.postID, now, item.mode, boolInt(item.aware),
+			 VALUES (?, ?, ?, ?, 'manual', ?)`,
+			agentID, item.entryID, item.postID, now, boolInt(item.aware),
 		)
 		if err != nil {
 			return 0, fmt.Errorf("board: reconcile inbox: %w", err)
@@ -542,14 +509,13 @@ func (s *Store) Inbox(ctx context.Context, agentID string, all bool) ([]InboxVie
 		return nil, fmt.Errorf("%w: agent id is required", ErrInvalid)
 	}
 	query := `SELECT i.agent_id, i.entry_id, i.post_id, i.created_at, i.read_at, i.processed_at,
-	                i.mode, i.aware, i.session_id, i.message_id, i.attempts, i.error, i.claimed_at,
-	                i.promotion_session_id,
+	                i.aware, i.promotion_session_id,
 	                p.title, e.seq, e.kind, e.text, e.author_kind, e.author_id
 	         FROM brd_inbox i
 	         JOIN brd_posts p ON p.id = i.post_id
 	         JOIN brd_entries e ON e.id = i.entry_id
 	         JOIN brd_participants p2 ON p2.post_id = i.post_id AND p2.kind = 'agent' AND p2.id = i.agent_id
-	         WHERE i.agent_id = ?`
+	         WHERE i.agent_id = ? AND i.mode = 'manual'`
 	if !all {
 		query += ` AND i.read_at IS NULL`
 	}
@@ -564,13 +530,12 @@ func (s *Store) Inbox(ctx context.Context, agentID string, all bool) ([]InboxVie
 	var items []InboxView
 	for rows.Next() {
 		var item InboxView
-		var readAt, processedAt, claimedAt sql.NullTime
+		var readAt, processedAt sql.NullTime
 		var aware int
 		var entryKind, authorKind string
 		if err := rows.Scan(
 			&item.AgentID, &item.EntryID, &item.PostID, &item.CreatedAt, &readAt, &processedAt,
-			&item.Mode, &aware, &item.SessionID, &item.MessageID, &item.Attempts, &item.Error, &claimedAt,
-			&item.PromotionSessionID,
+			&aware, &item.PromotionSessionID,
 			&item.PostTitle, &item.EntrySeq, &entryKind, &item.EntryText, &authorKind, &item.EntryAuthor.ID,
 		); err != nil {
 			return nil, fmt.Errorf("board: list inbox: %w", err)
@@ -584,10 +549,6 @@ func (s *Store) Inbox(ctx context.Context, agentID string, all bool) ([]InboxVie
 			value := processedAt.Time.UTC()
 			item.ProcessedAt = &value
 		}
-		if claimedAt.Valid {
-			value := claimedAt.Time.UTC()
-			item.ClaimedAt = &value
-		}
 		item.EntryKind = EntryKind(entryKind)
 		item.EntryAuthor.Kind = ActorKind(authorKind)
 		items = append(items, item)
@@ -595,11 +556,11 @@ func (s *Store) Inbox(ctx context.Context, agentID string, all bool) ([]InboxVie
 	return items, rows.Err()
 }
 
-// UnreadCount returns unread aware manual pings, their post count, and unread alerts.
-func (s *Store) UnreadCount(ctx context.Context, agentID string) (pings, posts, alerts int, err error) {
+// UnreadCount returns unread aware pings and their post count.
+func (s *Store) UnreadCount(ctx context.Context, agentID string) (pings, posts int, err error) {
 	agentID = strings.TrimSpace(agentID)
 	if agentID == "" {
-		return 0, 0, 0, fmt.Errorf("%w: agent id is required", ErrInvalid)
+		return 0, 0, fmt.Errorf("%w: agent id is required", ErrInvalid)
 	}
 	if err := s.db.QueryRowContext(ctx,
 		`SELECT COUNT(*), COUNT(DISTINCT i.post_id)
@@ -609,69 +570,9 @@ func (s *Store) UnreadCount(ctx context.Context, agentID string) (pings, posts, 
 		               WHERE p.post_id = i.post_id AND p.kind = 'agent' AND p.id = i.agent_id)`,
 		agentID,
 	).Scan(&pings, &posts); err != nil {
-		return 0, 0, 0, fmt.Errorf("board: count inbox: %w", err)
+		return 0, 0, fmt.Errorf("board: count inbox: %w", err)
 	}
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM brd_alerts a
-		 WHERE a.agent_id = ? AND a.notified_at IS NULL
-		   AND EXISTS (SELECT 1 FROM brd_participants p
-		               WHERE p.post_id = a.post_id AND p.kind = 'agent' AND p.id = a.agent_id)`,
-		agentID,
-	).Scan(&alerts); err != nil {
-		return 0, 0, 0, fmt.Errorf("board: count alerts: %w", err)
-	}
-	return pings, posts, alerts, nil
-}
-
-// Alerts returns unread automation alerts for an agent.
-func (s *Store) Alerts(ctx context.Context, agentID string) ([]Alert, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT a.id, a.agent_id, a.post_id, a.message, a.created_at, a.notified_at
-		 FROM brd_alerts a
-		 WHERE a.agent_id = ? AND a.notified_at IS NULL
-		   AND EXISTS (SELECT 1 FROM brd_participants p
-		               WHERE p.post_id = a.post_id AND p.kind = 'agent' AND p.id = a.agent_id)
-		 ORDER BY a.created_at`, strings.TrimSpace(agentID))
-	if err != nil {
-		return nil, fmt.Errorf("board: list alerts: %w", err)
-	}
-	defer rows.Close()
-	var alerts []Alert
-	for rows.Next() {
-		var alert Alert
-		var notified sql.NullTime
-		if err := rows.Scan(&alert.ID, &alert.AgentID, &alert.PostID, &alert.Message, &alert.CreatedAt, &notified); err != nil {
-			return nil, fmt.Errorf("board: list alerts: %w", err)
-		}
-		if notified.Valid {
-			alert.NotifiedAt = notified.Time.UTC()
-		}
-		alerts = append(alerts, alert)
-	}
-	return alerts, rows.Err()
-}
-
-// MarkAlertsNotified stamps alerts as delivered to the user.
-func (s *Store) MarkAlertsNotified(ctx context.Context, ids []string) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("board: mark alerts: %w", err)
-	}
-	defer tx.Rollback()
-	now := s.now()
-	for _, id := range ids {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE brd_alerts SET notified_at = ? WHERE id = ?`, now, id); err != nil {
-			return fmt.Errorf("board: mark alert %q: %w", id, err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("board: mark alerts: %w", err)
-	}
-	return nil
+	return pings, posts, nil
 }
 
 // SubscriptionState returns an agent's subscriptions and mutes.

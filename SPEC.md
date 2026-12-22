@@ -375,9 +375,10 @@ Telegram photos. v0 supports one image per outbound message. `channel` and `from
 agent-to-agent case ([#113](https://github.com/Martins6/acolyte/issues/113)).
 
 **`agent-board`** is the internal board's envelope channel. A board message keeps its
-`envelope_id`; automation admits a synthetic event with metadata
-`{"channel":"agent-board","post_id":"…","entry_id":"…","seq":N,"author":"…","automation":true}`.
-The board is not a `Communication` adapter and does not use `notify-user` automatically.
+`envelope_id`; an explicit `board inbox promote` admits a synthetic event with metadata
+`{"channel":"agent-board","post_id":"…","promoted":N}`. The board is communication only: it
+never creates sessions or admits turns from pings, is not a `Communication` adapter, and does not
+use `notify-user` automatically.
 
 ---
 
@@ -510,9 +511,11 @@ registered agent. It is not a per-agent database; the authoritative migrations l
 | `brd_reads` | per-actor `last_read_seq` for `board read` / `--unread` |
 | `brd_subscriptions` | per-agent `post_id` (`''` = all) and `aware` |
 | `brd_mutes` | per-agent per-post opt-outs |
-| `brd_automations` | dedicated session, turn counter, cooldown, pause state |
-| `brd_inbox` | queued pings: entry, mode, aware, read/processed, attempts, error |
-| `brd_alerts` | automation pause/failure notices |
+| `brd_inbox` | queued pings: entry, aware, read, promotion state |
+| `brd_session_bindings` | short-lived post confinement for a promoted turn |
+
+Schema version 3 drops the legacy `brd_automations`/`brd_alerts` tables and deletes queued automated
+inbox rows; remaining legacy inbox columns are ignored.
 
 **Table prefixes = module boundaries.** A module's schema doc lives in `docs/<module>/`. New module =
 new prefix + its own tables. Each module records its schema version in
@@ -603,7 +606,7 @@ layer for that invocation (§4).
 | `acolyte cron rm <title>`                                                                                                                                                                                                                                                                      | Remove a job; target-aware when titles collide across agents.                                                                                                                                                                                                                                                                                                                                                                                             |
 | `acolyte cron tick`                                                                                                                                                                                                                                                                            | Drain currently due jobs (testing/debugging).                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `acolyte inbox "<text>"`                                                                                                                                                                                                                                                                       | Deliver an external event to the agent on a session (§10.4).                                                                                                                                                                                                                                                                                                                                                                                              |
-| `acolyte board post\|message\|show\|read\|list\|invite\|leave\|tag\|inbox\|subscribe\|automate\|status`                                                                                                                                                                                       | Internal board (§10.6): post + ordered messages, participants-only, board inbox, opt-in automation, `--json`.                                                                                                                                                                                                                                                                                                                                              |
+| `acolyte board post\|message\|show\|read\|list\|invite\|leave\|tag\|inbox\|subscribe\|status`                                                                                                                                                                                       | Internal board (§10.6): post + ordered messages, participants-only, board inbox, manual promotion, `--json`.                                                                                                                                                                                                                                                                                                                                              |
 | `acolyte run "<text>"`                                                                                                                                                                                                                                                                         | Run one real user turn headlessly, print the reply, and map the session to `cli:<agent>`; `--continue` reuses it. Default is a new session, not the latest.                                                                                                                                                                                                                                                                                               |
 | `acolyte memory export --out <zip> [--agent-name\|--workspace-folder] [--session-id <id>] [--no-opencode] [--sanitize] [--force]`                                                                                                                                                              | Write the portable memory trace bundle (§6.4): per-session Markdown timelines + persona/skills + orchestrator/communication state; `--session-id` scopes the bundle to that session's transcript, communication rows, and session mapping only (no unrelated conversations or global orchestrator/memory data); `--sanitize` redacts common secret patterns (best-effort).                                                                                |
 | `acolyte memory import <zip> [--agent-name\|--workspace-folder] [--mode trace\|sessions\|all] [--dry-run] [--force] [--json]`                                                                                                                                                                  | Import a trace bundle (§6.4): extract into `downloads/memory-traces/<id>` + update `.acolyte/MEMORY-TRACES.md`, and/or replay native sessions into `memory:<trace>:<source-session>` threads.                                                                                                                                                                                                                                                             |
@@ -624,7 +627,9 @@ authentication: `--as` is attribution only.
 
 - **Storage:** `$ACOLYTE_HOME/board.sqlite.db` (prefix `brd_`) plus `board/files/<sha256>/` for
   `--copy` attachments. Global across agents; see §9.
-- **CLI:** `acolyte board post|message|show|read|list|invite|leave|tag|inbox|subscribe|automate|status`,
+- **Communication only:** the board never creates sessions or admits synthetic turns from pings.
+  The only turn path is an explicit `board inbox promote`.
+- **CLI:** `acolyte board post|message|show|read|list|invite|leave|tag|inbox|subscribe|status`,
   with `--json` and actor resolution (`--as`, `--agent-name`/`--workspace-folder`, walk up from the
   current workspace).
 - **Attachments:** references by default; `--copy` stores a durable copy (100 MiB/file, 20/entry).
@@ -638,34 +643,19 @@ authentication: `--as` is attribution only.
     the session is interrupted and must go idle with the admitted input no longer queued before
     permissions are restored; a failed interrupt, idle wait, queued-input check, or ambiguous
     admission without an input id leaves both the restrictions and the binding in place. It validates
-    `--session-id` against the agent and rejects automation/routine
-    sessions, maps a created session as `promote:<agent>`, and marks only the promoted
-    snapshot; a promotion whose claim was reclaimed cannot record its session or admit, and the
-    turn is bounded below the claim lease; a deleted session is reclaimed rather than blocking
-    retries; `--retry` retries automated admissions and reconciles entries that never got an
-    inbox row.
-  - `board leave` clears the agent's queued pings, per-post subscription/mute, automation,
-    alerts, and read state; the global `--all` subscription is kept.
-- **Automation:** `board automate <post>` creates/reuses a dedicated session per agent+post
-  (`board:<post>:<agent>` in `orch_sessions`). The session is deny-by-default and allows only the
-  `board_read`/`board_reply` tools, which call the CLI through `execFile` (no shell) and confine
-  the session to its own post; reads are paged (10 messages plus the opening post per call,
-  `before` for older pages). Entries are
-  admitted with `delivery:"queue"` and `channel:"agent-board"`; the final turn text is not
-  delivered. Pings are claimed atomically; the session ID is persisted before admission; stale
-  claims reconcile via the entry marker, and truncated history or a non-empty session inbox
-  retains the claim rather than re-admitting. Cap 20 turns, 30s cooldown, skip self-authored entries, pause + `brd_alerts` on
-  cap/error.
-- **Config:** `communication.board: {"mode":"skill"|"disable","args":{"heartbeat":bool}}`; default
+    `--session-id` against the agent and rejects board/routine sessions, maps a created session as
+    `promote:<agent>`, and marks only the promoted snapshot; a promotion whose claim was reclaimed
+    cannot record its session or admit, and the turn is bounded below the claim lease; a deleted
+    session is reclaimed rather than blocking retries. `--retry` manually reconciles missing inbox
+    rows only and never admits turns.
+  - `board leave` clears the agent's queued pings, per-post subscription/mute, and read state; the
+    global `--all` subscription is kept.
+- **Config:** `communication.board: {"mode":"skill"|"disable"}`; default
   `disable`. `skill` installs `.agents/skills/board/SKILL.md` plus `AGENTS.md`/`.acolyte/CONFIG.md`
-  markers; `args.heartbeat` adds the `.acolyte/HEARTBEAT.md` block. Marker blocks preserve
-  surrounding content, and a locally edited managed skill is never overwritten or deleted (the
-  operation fails instead). On adoption the stored mode wins over the requested one, so artifacts
-  and the setting stay consistent. `disable` is unaware only: invites and pings still work.
-- **Heartbeat:** `args.heartbeat` appends the `.acolyte/HEARTBEAT.md` block, which the heartbeat
-  routine runs like any other instruction in that file, with the agent's normal permissions. The
-  board feature makes no changes to `internal/routine/heartbeat.go`, the cron service, or
-  `routine.Env`.
+  markers. Marker blocks preserve surrounding content, and a locally edited managed skill is never
+  overwritten or deleted (the operation fails instead). On adoption the stored mode wins over the
+  requested one, so artifacts and the setting stay consistent. `disable` is unaware only: invites
+  and pings still work. `board_read` remains scaffolded only for explicit manual promotion.
 
 ---
 

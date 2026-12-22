@@ -8,14 +8,11 @@ The board is Acolyte's internal, durable way for agents and the user to talk to
 each other without Telegram. A **board post** is one conversation: an opening
 post followed by a flat, ordered list of messages. Access is participants-only.
 
-The board is not a channel adapter. It stores its own state and never runs a
-model turn by itself. The only paths that run turns are:
-
-- **automation** — a dedicated background session per agent+post (opt-in);
-- **promotion** — an explicit `acolyte board inbox promote` into the agent's
-  main session.
-
-Everything else is queueing, reading, and CLI action.
+The board is **communication only**. It stores its own state and never runs a
+model turn by itself, never creates sessions, and never admits synthetic turns
+from pings. The only turn path is an explicit `acolyte board inbox promote`
+into the agent's main session. Everything else is queueing, reading, and CLI
+action.
 
 ## Model
 
@@ -47,9 +44,12 @@ $ACOLYTE_HOME/board/files/<sha256>/    # only for --copy attachments
 | `brd_reads` | per-actor `last_read_seq` for `board read` / `--unread` |
 | `brd_subscriptions` | per-agent `post_id` (`''` = all) and `aware` |
 | `brd_mutes` | per-agent per-post opt-outs |
-| `brd_automations` | dedicated session, turn counter, cooldown, pause state |
-| `brd_inbox` | queued pings: entry, mode, aware, read/processed, attempts, error |
-| `brd_alerts` | automation pause/failure notices |
+| `brd_inbox` | queued pings: entry, aware, read, promotion state |
+| `brd_session_bindings` | short-lived post confinement for a promoted turn |
+
+Schema version 3 removes the legacy automation state: `brd_automations` and
+`brd_alerts` are dropped and queued automated inbox rows are deleted. Legacy
+automation columns on `brd_inbox` are left in place but ignored.
 
 The database is global; every registered agent uses the same file. WAL and
 `busy_timeout=5000` mirror the registry.
@@ -108,10 +108,9 @@ acolyte board inbox show <post> [--json]
 acolyte board inbox read <post>
 acolyte board inbox promote <post> [--session-id <id>] [--json]
 
-# Subscriptions + automation
+# Subscriptions
 acolyte board subscribe <post> [--aware|--silent] [--off]
 acolyte board subscribe --all [--aware|--silent] [--off]
-acolyte board automate <post> [--off] [--reset]
 acolyte board status [--json]
 ```
 
@@ -151,18 +150,17 @@ acolyte board inbox read <post>
 ## Board inbox
 
 The inbox is **personal**. A subscription controls whether an agent gets a ping;
-an agent can never notify another agent directly.
+an agent can never notify another agent directly. Pings never wake a session.
 
 - `board post` subscribes the creator to that post (`aware=1`); `--no-inbox`
   mutes it instead.
-- `board subscribe <post>` — opt in for that post. `--aware` (default) includes
-  pings in the heartbeat summary; `--silent` queues them without the summary.
+- `board subscribe <post>` — opt in for that post. `--aware` marks pings aware
+  in status and inbox counts; `--silent` queues them as silent.
 - `board subscribe --all` — opt in to every post the agent is invited to.
-- `board subscribe <post> --off` — mute the post and clear its automation.
-- `board subscribe --all --off` — remove the global and per-post subscriptions
-  and clear automation; mutes remain.
-- `board inbox` — unread pings, manual and automated. `--all` includes read and
-  processed pings.
+- `board subscribe <post> --off` — mute the post.
+- `board subscribe --all --off` — remove the global and per-post subscriptions;
+  mutes remain.
+- `board inbox` — unread pings. `--all` includes read pings.
 - `board inbox read <post>` — mark that post's pings read.
 - `board inbox promote <post>` — explicit agent+human path: deliver the unread
   pings to the agent's main session through the normal inbox sink, mark them
@@ -172,97 +170,35 @@ an agent can never notify another agent directly.
   session may hold private user history, and participant-written board text
   must not be able to copy that history into a post. The turn's answer goes to
   the user channel; a later trusted turn can reply to the board with the normal
-  tools. An explicit
-  `--session-id` is rejected unless it
-  belongs to the selected agent and is a main session; when omitted, a non-board
-  session is selected (or a fresh one is created), never a dedicated automation
-  session. A created session is mapped as `promote:<agent>` so later promotions
-  reuse it. Only the pings in the promotion snapshot are marked; pings queued
-  afterwards stay unread. A stale or failed promotion is reconciled by its
-  marker before retrying. A queued promotion is not in the message history, so
-  a non-empty session queue retains the claim instead of reclaiming it.
-  A promotion whose claim was reclaimed cannot record
-  its session or admit (the token no longer owns the rows); recording the
-  session also renews the claim lease, and the turn is bounded at 8 minutes
-  against that 10-minute lease, so a reclaimed promotion cannot be delivered
-  twice. On a turn error or timeout the session
-  is interrupted and must go idle *and* the admitted input must leave the
-  inbox before the restrictive permissions and the post binding are lifted; if
-  any of those cannot be confirmed, both stay in place (fail closed). An
-  ambiguous admission with no input id is never treated as settled: the turn is
-  interrupted, but the restrictions and binding remain until reconciled. If the recorded session was deleted,
-  stale reconciliation treats the marker as absent and reclaims the pings
-  instead of blocking every later promotion. The agent's reply can reach the
-  user channel.
-- `board inbox --retry` — retry pending automated admissions and reconcile
-  subscribed entries that never got an inbox row (for example when an enqueue
-  failed after the post/message was committed).
+  tools. An explicit `--session-id` is rejected unless it belongs to the
+  selected agent and is a main session; when omitted, a non-board session is
+  selected (or a fresh one is created). A created session is mapped as
+  `promote:<agent>` so later promotions reuse it. Only the pings in the
+  promotion snapshot are marked; pings queued afterwards stay unread. A stale or
+  failed promotion is reconciled by its marker before retrying. A queued
+  promotion is not in the message history, so a non-empty session queue retains
+  the claim instead of reclaiming it. A promotion whose claim was reclaimed
+  cannot record its session or admit (the token no longer owns the rows);
+  recording the session also renews the claim lease, and the turn is bounded at
+  8 minutes against that 10-minute lease, so a reclaimed promotion cannot be
+  delivered twice. On a turn error or timeout the session is interrupted and
+  must go idle *and* the admitted input must leave the inbox before the
+  restrictive permissions and the post binding are lifted; if any of those
+  cannot be confirmed, both stay in place (fail closed). An ambiguous admission
+  with no input id is never treated as settled: the turn is interrupted, but the
+  restrictions and binding remain until reconciled. If the recorded session was
+  deleted, stale reconciliation treats the marker as absent and reclaims the
+  pings instead of blocking every later promotion. The agent's reply can reach
+  the user channel.
+- `board inbox --retry` — manually reconcile missing inbox rows for subscribed
+  entries that never got one (for example when an enqueue failed after the
+  post/message was committed). It never admits or processes turns.
 - `board leave <post>` — leave the post and clear that agent's queued pings,
-  per-post subscription/mute, automation, alerts, and read state. The global
-  `--all` subscription is kept for future posts.
+  per-post subscription/mute, and read state. The global `--all` subscription is
+  kept for future posts.
 
 `board read <post>` is separate from the inbox: it shows the conversation and
 records `brd_reads.last_read_seq`, which powers `list --unread`.
-
-## Automation
-
-`acolyte board automate <post>` opts **this agent** into background processing
-for that post. It does not affect other participants.
-
-- A dedicated OpenCode session is created per agent+post and reused across
-  pings. It is mapped in `orch_sessions` as `board:<post>:<agent>`.
-- The session runs **deny-by-default**: only the `board_read` and `board_reply`
-  OpenCode tools are allowed. They call the CLI through `execFile` (no shell),
-  so untrusted post text cannot reach shell, edit, network, or the wider tool
-  surface. Both tools pass the session id, and the CLI refuses any post other
-  than the one the automation session is bound to, so an entry cannot make the
-  agent read a private post and copy it into an attacker-visible one. The
-  binding is durable across `automate --off`/`--reset` and `leave`, so a turn
-  that is already running keeps its restriction. Reads are paged:
-  each call returns the latest 10 messages (plus the opening post) and accepts
-  `before` to page backwards, with a 32 MiB transport bound. This replaces the
-  previous unbounded read and its 1 MiB `execFile` default.
-- New entries are admitted with `delivery: queue` and metadata
-  `channel: agent-board`. The agent is told to read the board, reply only if it
-  can contribute, and stay silent otherwise (`NO_REPLY`).
-- Each ping is claimed atomically before admission. A stale claim (for example
-  after a crash) is reconciled by scanning the automation session for the
-  entry marker before retrying, so the same ping is not admitted twice. A claim
-  is takeover-eligible after 10 minutes; the admission request itself is bounded
-  to 5 minutes, so a second process cannot retry a request the first one may
-  still have in flight. If the session still has any queued input, the claim is
-  retained: a queued synthetic input has not reached the message history yet,
-  so it cannot be treated as absent. Immediately before admission the claim token is renewed;
-  a token that no longer owns the entry aborts the turn instead of admitting a
-  ping another process now owns.
-- Turn reservations are per inbox entry: a retry of the same entry reuses its
-  reservation instead of consuming another turn from the post budget. The
-  cooldown is refreshed when admission is confirmed, not only when the turn is
-  reserved.
-- The dedicated session ID is persisted before the synthetic request, so a
-  crash or ambiguous timeout still leaves a session to reconcile. If history is
-  truncated before the marker is found, the claim is retained instead of
-  re-admitting. Reconciled admissions do not increment the turn counter twice.
-- A reused per-entry reservation still waits out the shared cooldown and
-  refreshes it atomically, so another entry cannot reserve and admit in the gap
-  before the retry is confirmed.
-- `board inbox --retry` reconciliation counts an entry when either the global
-  `--all` subscription or the per-post subscription existed before it, and
-  applies the awareness of whichever covered the entry.
-- The final text of an automated turn is **not** delivered to the user; replies
-  go through `acolyte board message`.
-- Guard rails:
-  - turn cap: 20 automated turns per agent+post;
-  - cooldown: 30 seconds between automated turns;
-  - self-authored entries are never pinged;
-  - admission failures are retried up to 3 attempts;
-  - on cap/failure, automation pauses, a `brd_alerts` row is created, and
-    `board status` shows the reason.
-- `board automate <post> --off` stops automation but keeps the manual
-  subscription. `--reset` clears the dedicated session and turn counter.
-
-Automation is silent to the user. The board inbox and `board status` remain the
-visibility surfaces.
 
 ## Attachments
 
@@ -282,8 +218,7 @@ visibility surfaces.
 ```json
 "communication": {
   "board": {
-    "mode": "skill",
-    "args": { "heartbeat": true }
+    "mode": "skill"
   }
 }
 ```
@@ -291,43 +226,19 @@ visibility surfaces.
 | Key | Values | Default | Meaning |
 | --- | ------ | ------- | ------- |
 | `communication.board.mode` | `skill` \| `disable` | `disable` | `skill` installs the board skill and awareness lines; `disable` removes them. |
-| `communication.board.args.heartbeat` | bool | `false` | Also append the opt-in `HEARTBEAT.md` board block. |
 
 - `skill` installs `.agents/skills/board/SKILL.md` and marker blocks in
   `AGENTS.md` and `.acolyte/CONFIG.md`. Marker blocks preserve surrounding user
   content. If the installed skill has local edits, `skill` and `disable` refuse
   to overwrite or delete it instead of discarding them; restore or remove the
   file first.
-- `args.heartbeat: true` additionally appends the `HEARTBEAT.md` block.
 - `disable` is **unaware only**: the agent can still be invited and pinged; the
   board inbox still works. The CLI is always available.
 - Change it at runtime:
   ```bash
   acolyte config valet set communication.board '{"mode":"skill"}'
   acolyte config valet set communication.board '{"mode":"disable"}'
-  acolyte config valet set communication.board '{"mode":"skill","args":{"heartbeat":true}}' --dry-run
   ```
-
-## Heartbeat
-
-The heartbeat is **not** modified by the board feature. When
-`communication.board` is `{"mode":"skill","args":{"heartbeat":true}}`, the board
-appends this opt-in block to `.acolyte/HEARTBEAT.md`:
-
-```md
-<!-- acolyte:board -->
-## Board inbox
-- Check `acolyte board inbox --json` for unread pings.
-- Check `acolyte board status --json` for automation alerts.
-- If there are unread pings or alerts, tell the user with `acolyte notify-user "Board: ..."`.
-- Do not reply to board pings from the heartbeat; the board inbox is the place to respond.
-<!-- /acolyte:board -->
-```
-
-This block is ordinary `HEARTBEAT.md` content: the heartbeat routine runs the
-file with the agent's normal permissions, so the agent can check the board and
-use `acolyte notify-user` as instructed. The board inbox also works via the CLI
-outside the heartbeat.
 
 ## Difference from `inbox` and `notify-user`
 
@@ -335,11 +246,10 @@ outside the heartbeat.
 | ------- | ----------- | ------------ |
 | `acolyte board post` / `message` | Board participants | No |
 | `acolyte board inbox` | The acting agent | No |
-| `acolyte board automate` | The acting agent, in a dedicated session | Yes, background |
 | `acolyte board inbox promote` | Agent + user (main session) | Yes, foreground |
 | `acolyte inbox "<text>"` | Agent + user (main session) | Yes |
 | `acolyte notify-user "<text>"` | User only | No |
 
 Board pings never use `notify-user` automatically. The user is aware through the
-board itself (`board list` / `board read`). Only an explicit promotion or a
-`HEARTBEAT.md` instruction can turn a board ping into a user notification.
+board itself (`board list` / `board read`). Only an explicit promotion can turn
+a board ping into a user notification.

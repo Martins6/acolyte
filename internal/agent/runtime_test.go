@@ -574,32 +574,17 @@ func TestSetCommunicationBoard(t *testing.T) {
 		t.Errorf("second skill set changed state: %+v", res)
 	}
 
-	res, err = SetConfig(st, target, SetOptions{
+	if _, err := SetConfig(st, target, SetOptions{
 		Key: "communication.board", Value: `{"mode":"skill","args":{"heartbeat":true}}`,
-	})
-	if err != nil {
-		t.Fatalf("SetConfig(board heartbeat) error: %v", err)
-	}
-	if len(res.Files) != 1 || res.Files[0].Path != ".acolyte/HEARTBEAT.md" {
-		t.Fatalf("heartbeat files = %+v", res.Files)
+	}); err == nil {
+		t.Fatal("SetConfig(removed board args) error = nil, want error")
 	}
 	heartbeat, err := os.ReadFile(filepath.Join(ws, ".acolyte", "HEARTBEAT.md"))
 	if err != nil {
 		t.Fatalf("read HEARTBEAT.md: %v", err)
 	}
-	if !strings.Contains(string(heartbeat), "acolyte:board") || !strings.Contains(string(heartbeat), "notify-user") {
-		t.Errorf("HEARTBEAT.md missing board block:\n%s", heartbeat)
-	}
-
-	if _, err := SetConfig(st, target, SetOptions{Key: "communication.board", Value: `{"mode":"skill"}`}); err != nil {
-		t.Fatalf("SetConfig(board skill without heartbeat) error: %v", err)
-	}
-	heartbeat, err = os.ReadFile(filepath.Join(ws, ".acolyte", "HEARTBEAT.md"))
-	if err != nil {
-		t.Fatalf("read HEARTBEAT.md: %v", err)
-	}
 	if strings.Contains(string(heartbeat), "acolyte:board") {
-		t.Errorf("HEARTBEAT.md still has board block:\n%s", heartbeat)
+		t.Errorf("HEARTBEAT.md got a board block:\n%s", heartbeat)
 	}
 
 	res, err = SetConfig(st, target, SetOptions{

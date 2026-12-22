@@ -46,7 +46,7 @@ Supported keys and their values:
 | `communication.channels` | JSON array of channels (v0: `telegram` only; `[]` disables all channels) | `comm_tg_settings.channels` |
 | `communication.telegram.allowed_users` | JSON array **or** comma-separated list | normalized (trimmed, empties dropped, deduped) into `comm_tg_settings.telegram.allowed_users` |
 | `communication.telegram.still_processing_after` | Go duration (`15m`, `1h`) or `off` | positive duration, or `off` to disable the slow-turn notice; default `15m` |
-| `communication.board` | `{"mode":"skill"\|"disable","args":{"heartbeat":bool}}` or `null` | stores `orch_settings.communication.board`; `skill` installs `.agents/skills/board/SKILL.md` + `AGENTS.md`/`.acolyte/CONFIG.md` markers; `args.heartbeat:true` adds the `.acolyte/HEARTBEAT.md` block; `disable` removes them but does not block invites or pings |
+| `communication.board` | `{"mode":"skill"\|"disable"}` or `null` | stores `orch_settings.communication.board`; `skill` installs `.agents/skills/board/SKILL.md` + `AGENTS.md`/`.acolyte/CONFIG.md` markers; `disable` removes them but does not block invites or pings |
 | `schedule.timezone` | IANA name (or empty to clear) | `orch_settings.schedule.timezone`; existing `dream`/`heartbeat` jobs get the new timezone and a recomputed `next_run_at` |
 | `schedule.heartbeat_minutes` | integer `>= 0` | `0` deletes the `heartbeat` job; `>0` upserts it as `@every <n>m` with `args {"interval": n}` |
 | `memory-learn` | `{"mode":"simple-dreaming","args":{"days":N}}` or `null` | `null` deletes the `dream` job and `memory.learn`; otherwise upserts `dream` as `@every <N*24>h` with `args {"days": N}` and stores `memory.learn` |
@@ -155,7 +155,6 @@ acolyte config valet set communication.channels '[]'   # disable channels
 
 # Internal board awareness
 acolyte config valet set communication.board '{"mode":"skill"}'
-acolyte config valet set communication.board '{"mode":"skill","args":{"heartbeat":true}}' --dry-run
 acolyte config valet set communication.board '{"mode":"disable"}'
 
 # Secrets provenance

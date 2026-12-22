@@ -358,7 +358,7 @@ func TestCreateAdoptKeepsStoredBoardMode(t *testing.T) {
 	if err := st.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
-	changes, err := workspace.PlanBoardArtifacts(ws, false, false)
+	changes, err := workspace.PlanBoardArtifacts(ws, false)
 	if err != nil {
 		t.Fatalf("PlanBoardArtifacts(disable) error: %v", err)
 	}
@@ -877,7 +877,7 @@ func TestCreateRejectsLegacyWorkspace(t *testing.T) {
 
 func TestCreateBoardSkill(t *testing.T) {
 	_, ws := setup(t)
-	cfg := createTestConfig(t, `{"communication":{"board":{"mode":"skill","args":{"heartbeat":true}}}}`)
+	cfg := createTestConfig(t, `{"communication":{"board":{"mode":"skill"}}}`)
 	if _, err := Create(context.Background(), CreateOptions{
 		Name:      "valet",
 		Workspace: ws,
@@ -911,8 +911,8 @@ func TestCreateBoardSkill(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read HEARTBEAT.md: %v", err)
 	}
-	if !strings.Contains(string(heartbeat), "acolyte:board") || !strings.Contains(string(heartbeat), "notify-user") {
-		t.Errorf("HEARTBEAT.md = %q", heartbeat)
+	if strings.Contains(string(heartbeat), "acolyte:board") {
+		t.Errorf("HEARTBEAT.md got a board block: %q", heartbeat)
 	}
 
 	st, err := store.Open(ws)

@@ -449,8 +449,8 @@ func inboxID(item *InboxItem) string {
 
 // AdmitSyntheticTurn ensures the session and admits one synthetic event
 // without waiting for the agent loop to finish. Callers use it for
-// fire-and-forget background work, such as board automation. Delivery should
-// be "queue" so an in-flight turn is not interrupted.
+// fire-and-forget background work such as scheduled jobs. Delivery should be
+// "queue" so an in-flight turn is not interrupted.
 func (c *Client) AdmitSyntheticTurn(ctx context.Context, sessionID string, ev SyntheticEvent, cfg TurnConfig) (*TurnResult, error) {
 	if cfg.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -462,9 +462,8 @@ func (c *Client) AdmitSyntheticTurn(ctx context.Context, sessionID string, ev Sy
 	if err != nil {
 		return nil, err
 	}
-	// Admission-only turns own a dedicated session (board automation), so the
-	// ruleset is applied and left in place instead of being restored after a
-	// collected turn.
+	// Admission-only turns own a dedicated session, so the ruleset is applied
+	// and left in place instead of being restored after a collected turn.
 	if cfg.Permissions != nil {
 		if err := c.SetSessionPermissions(ctx, info.ID, cfg.Permissions); err != nil {
 			return &TurnResult{SessionID: info.ID}, fmt.Errorf("opencode: apply session permissions: %w", err)

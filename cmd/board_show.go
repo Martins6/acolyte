@@ -35,7 +35,7 @@ func init() {
 	boardCmd.AddCommand(boardShowCmd)
 	boardShowCmd.Flags().IntVar(&boardShowLimit, "limit", 0, "show only the last N messages (0 = all)")
 	boardShowCmd.Flags().IntVar(&boardShowBefore, "before", 0, "show only messages with a lower seq (paging)")
-	boardShowCmd.Flags().StringVar(&boardShowSessionID, "session-id", "", "automation session binding (rejects other posts)")
+	boardShowCmd.Flags().StringVar(&boardShowSessionID, "session-id", "", "session binding (rejects other posts)")
 }
 
 type boardShowOptions struct {
@@ -62,7 +62,7 @@ func runBoardShow(ctx context.Context, w io.Writer, opts boardShowOptions) error
 	if err != nil {
 		return err
 	}
-	if err := enforceBoardAutomationBinding(ctx, st, actor.ID, opts.SessionID, post.ID); err != nil {
+	if err := enforceBoardSessionBinding(ctx, st, actor.ID, opts.SessionID, post.ID); err != nil {
 		return err
 	}
 	view, err := st.Show(ctx, actor, post.ID)
@@ -160,17 +160,8 @@ func printBoardView(w io.Writer, view board.PostView, limit int) {
 		} else {
 			fmt.Fprint(w, "inbox: subscribed (silent)")
 		}
-	} else if view.Automation != nil {
-		fmt.Fprint(w, "inbox: automation only")
 	} else {
 		fmt.Fprint(w, "inbox: not subscribed")
-	}
-	if view.Automation != nil {
-		if view.Automation.Paused() {
-			fmt.Fprintf(w, " · automation: paused (%s)", view.Automation.PauseReason)
-		} else {
-			fmt.Fprintf(w, " · automation: active (%d turns)", view.Automation.Turns)
-		}
 	}
 	fmt.Fprintf(w, " · unread: %d\n", view.Unread)
 }

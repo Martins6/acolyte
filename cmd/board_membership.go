@@ -90,10 +90,9 @@ type boardTagOptions struct {
 }
 
 type boardInviteResult struct {
-	Added            []string         `json:"added"`
-	Deliveries       []board.Delivery `json:"deliveries,omitempty"`
-	InboxError       string           `json:"inbox_error,omitempty"`
-	AutomationErrors []string         `json:"automation_errors,omitempty"`
+	Added      []string         `json:"added"`
+	Deliveries []board.Delivery `json:"deliveries,omitempty"`
+	InboxError string           `json:"inbox_error,omitempty"`
 }
 
 func runBoardInvite(ctx context.Context, w io.Writer, opts boardInviteOptions) error {
@@ -120,13 +119,10 @@ func runBoardInvite(ctx context.Context, w io.Writer, opts boardInviteOptions) e
 	if err != nil {
 		return err
 	}
-	entry, deliveries, enqueueErr := enqueueBoardPost(ctx, st, actor, opts.Post)
+	_, deliveries, enqueueErr := enqueueBoardPost(ctx, st, actor, opts.Post)
 	result := boardInviteResult{Added: added, Deliveries: deliveries}
 	if enqueueErr != nil {
 		result.InboxError = enqueueErr.Error()
-	}
-	if enqueueErr == nil {
-		result.AutomationErrors = boardAutomationErrors(processBoardAutomation(ctx, st, entry, deliveries))
 	}
 	if opts.JSON {
 		return printBoardJSON(w, result)
@@ -141,9 +137,6 @@ func runBoardInvite(ctx context.Context, w io.Writer, opts boardInviteOptions) e
 	}
 	if enqueueErr != nil {
 		fmt.Fprintf(w, "Warning: participants added but inbox queue failed: %v\n", enqueueErr)
-	}
-	for _, automationErr := range result.AutomationErrors {
-		fmt.Fprintf(w, "Warning: automation: %s\n", automationErr)
 	}
 	return nil
 }
