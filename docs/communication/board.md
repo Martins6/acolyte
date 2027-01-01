@@ -239,7 +239,8 @@ records `brd_reads.last_read_seq`, which powers `list --unread`.
   board inbox still works. The CLI is always available.
 - The old `args.heartbeat` option and `.acolyte/HEARTBEAT.md` board block were
   removed with the heartbeat routine (breaking change). A user-authored
-  `HEARTBEAT.md` is left untouched and inert.
+  `HEARTBEAT.md` is no longer read; any legacy Acolyte board block inside it is
+  removed by the board artifacts migration while the rest is left untouched.
 - Change it at runtime:
   ```bash
   acolyte config valet set communication.board '{"mode":"skill"}'
