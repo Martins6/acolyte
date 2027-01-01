@@ -278,7 +278,7 @@ func TestBoardShowStripsTerminalControls(t *testing.T) {
 	}
 }
 
-func TestBoardAutomationSessionIsBoundToItsPost(t *testing.T) {
+func TestBoardSessionBindingConfinesPost(t *testing.T) {
 	setupBoardCLI(t)
 	valet := boardTarget{AgentName: "valet"}
 	scribe := boardTarget{AgentName: "scribe"}
@@ -301,12 +301,6 @@ func TestBoardAutomationSessionIsBoundToItsPost(t *testing.T) {
 	}
 	defer st.Close()
 	ctx := context.Background()
-	if err := st.SetAutomation(ctx, board.AgentActor("scribe"), first.Post.ID); err != nil {
-		t.Fatalf("SetAutomation() error: %v", err)
-	}
-	if err := st.RecordAutomationSession(ctx, "scribe", first.Post.ID, "ses_bound"); err != nil {
-		t.Fatalf("RecordAutomationSession() error: %v", err)
-	}
 	if err := st.BindSession(ctx, "scribe", "ses_main", first.Post.ID, time.Minute); err != nil {
 		t.Fatalf("BindSession() error: %v", err)
 	}
@@ -314,21 +308,14 @@ func TestBoardAutomationSessionIsBoundToItsPost(t *testing.T) {
 	if err := runBoardShow(ctx, &bytes.Buffer{}, boardShowOptions{
 		Target:    scribe,
 		Post:      second.Post.ID,
-		SessionID: "ses_bound",
-	}); !errors.Is(err, board.ErrForbidden) {
-		t.Errorf("runBoardShow(other post) error = %v, want ErrForbidden", err)
-	}
-	if err := runBoardShow(ctx, &bytes.Buffer{}, boardShowOptions{
-		Target:    scribe,
-		Post:      second.Post.ID,
 		SessionID: "ses_main",
 	}); !errors.Is(err, board.ErrForbidden) {
-		t.Errorf("runBoardShow(bound main session, other post) error = %v, want ErrForbidden", err)
+		t.Errorf("runBoardShow(bound session, other post) error = %v, want ErrForbidden", err)
 	}
 	if err := runBoardShow(ctx, &bytes.Buffer{}, boardShowOptions{
 		Target:    scribe,
 		Post:      first.Post.ID,
-		SessionID: "ses_bound",
+		SessionID: "ses_main",
 	}); err != nil {
 		t.Errorf("runBoardShow(bound post) error = %v", err)
 	}
@@ -336,7 +323,7 @@ func TestBoardAutomationSessionIsBoundToItsPost(t *testing.T) {
 		Target:    scribe,
 		Post:      second.Post.ID,
 		Text:      "leak",
-		SessionID: "ses_bound",
+		SessionID: "ses_main",
 	}); !errors.Is(err, board.ErrForbidden) {
 		t.Errorf("runBoardMessage(other post) error = %v, want ErrForbidden", err)
 	}
@@ -344,7 +331,7 @@ func TestBoardAutomationSessionIsBoundToItsPost(t *testing.T) {
 		Target:    scribe,
 		Post:      first.Post.ID,
 		Text:      "safe reply",
-		SessionID: "ses_bound",
+		SessionID: "ses_main",
 	}); err != nil {
 		t.Errorf("runBoardMessage(bound post) error = %v", err)
 	}
@@ -633,6 +620,56 @@ func TestBoardInviteLeaveAndStatus(t *testing.T) {
 	actor, err := resolveBoardActor("", valetWS, "")
 	if err != nil || actor.ID != "valet" {
 		t.Errorf("resolveBoardActor() = %+v, %v", actor, err)
+	}
+}
+
+func TestBoardHasNoAutomationSurface(t *testing.T) {
+	setupBoardCLI(t)
+	for _, cmd := range boardCmd.Commands() {
+		if cmd.Name() == "automate" {
+			t.Fatal("board still exposes the automate command")
+		}
+	}
+
+	valet := boardTarget{AgentName: "valet"}
+	var postOut bytes.Buffer
+	if err := runBoardPost(context.Background(), &postOut, boardPostOptions{
+		Target: valet,
+		Text:   "communication only",
+		JSON:   true,
+	}); err != nil {
+		t.Fatalf("runBoardPost() error: %v", err)
+	}
+	if strings.Contains(postOut.String(), "automation") {
+		t.Errorf("post JSON still exposes automation state: %s", postOut.String())
+	}
+
+	var statusOut bytes.Buffer
+	if err := runBoardStatus(context.Background(), &statusOut, boardStatusOptions{
+		Target: valet,
+		JSON:   true,
+	}); err != nil {
+		t.Fatalf("runBoardStatus() error: %v", err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(statusOut.Bytes(), &raw); err != nil {
+		t.Fatalf("decode status JSON: %v\n%s", err, statusOut.String())
+	}
+	for _, key := range []string{"automations", "alerts"} {
+		if _, ok := raw[key]; ok {
+			t.Errorf("status JSON still has %q: %s", key, statusOut.String())
+		}
+	}
+	statusOut.Reset()
+	if err := runBoardStatus(context.Background(), &statusOut, boardStatusOptions{
+		Target: valet,
+	}); err != nil {
+		t.Fatalf("runBoardStatus(text) error: %v", err)
+	}
+	for _, forbidden := range []string{"Automation", "Alerts"} {
+		if strings.Contains(statusOut.String(), forbidden) {
+			t.Errorf("status text still mentions %q:\n%s", forbidden, statusOut.String())
+		}
 	}
 }
 

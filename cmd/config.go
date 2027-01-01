@@ -68,7 +68,7 @@ Supported set keys:
   communication.channels               JSON array (v0: telegram only; [] disables channels)
   communication.telegram.allowed_users JSON array or comma-separated list
   communication.telegram.group_mode    all (default) or mentions: admit all group messages or only those addressed to the bot
-  communication.board                  {"mode":"skill"|"disable","args":{"heartbeat":bool}} (default disable)
+  communication.board                  {"mode":"skill"|"disable"} (default disable)
   schedule.timezone                    IANA timezone (required while heartbeat/dream run)
   schedule.heartbeat_minutes           minutes; 0 removes the heartbeat job, >0 upserts it
   memory-learn                         {"mode":"simple-dreaming","args":{"days":N}} or null

@@ -122,14 +122,14 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 			effectiveBoard = stored
 		}
 	}
-	if effectiveBoard.Mode == "skill" {
-		changes, err := workspace.PlanBoardArtifacts(ws, true, effectiveBoard.Heartbeat())
-		if err != nil {
-			return nil, err
-		}
-		if err := workspace.ApplyArtifactChanges(ws, changes); err != nil {
-			return nil, err
-		}
+	// Plan artifacts for both modes: skill installs them, disable removes them,
+	// and both migrate legacy board artifacts left by earlier releases.
+	changes, err := workspace.PlanBoardArtifacts(ws, effectiveBoard.Mode == "skill")
+	if err != nil {
+		return nil, err
+	}
+	if err := workspace.ApplyArtifactChanges(ws, changes); err != nil {
+		return nil, err
 	}
 
 	if err := workspace.ValidateAgent(ws); err != nil {

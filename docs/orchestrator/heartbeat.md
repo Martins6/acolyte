@@ -41,16 +41,6 @@ acolyte notify-user "..."
 - `schedule.heartbeat_minutes` — interval; `0` removes the job, `> 0` upserts it.
 - `schedule.timezone` — schedule timezone.
 
-## Board inbox block (opt-in)
-
-When `communication.board` is `{"mode":"skill","args":{"heartbeat":true}}`, the
-board feature appends a marker block to `.acolyte/HEARTBEAT.md` instructing the
-agent to check `acolyte board inbox --json` and `acolyte board status --json`,
-then tell the user with `acolyte notify-user` if there are unread pings or
-automation alerts. The block is removed when the setting is `false` or
-`disable`. The heartbeat runs that block like any other `HEARTBEAT.md`
-instruction. See [`../communication/board.md`](../communication/board.md#heartbeat).
-
 ## Breaking change (NOTIFY)
 
 Releases before this redesign parsed a `NOTIFY: <message>` reply and delivered

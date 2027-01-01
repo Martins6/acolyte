@@ -145,22 +145,6 @@ type SubscriptionState struct {
 	Mutes   []string       `json:"mutes,omitempty"`
 }
 
-// Automation is the per-agent, per-post background processing state.
-type Automation struct {
-	AgentID     string    `json:"agent_id"`
-	PostID      string    `json:"post_id"`
-	SessionID   string    `json:"session_id,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
-	LastTurnAt  time.Time `json:"last_turn_at,omitempty"`
-	Turns       int       `json:"turns"`
-	PausedAt    time.Time `json:"paused_at,omitempty"`
-	PauseReason string    `json:"pause_reason,omitempty"`
-}
-
-// Paused reports whether automation is paused.
-func (a *Automation) Paused() bool { return a != nil && !a.PausedAt.IsZero() }
-
 // InboxItem is one queued board ping for an agent.
 type InboxItem struct {
 	AgentID            string     `json:"agent_id"`
@@ -169,13 +153,7 @@ type InboxItem struct {
 	CreatedAt          time.Time  `json:"created_at"`
 	ReadAt             *time.Time `json:"read_at,omitempty"`
 	ProcessedAt        *time.Time `json:"processed_at,omitempty"`
-	Mode               string     `json:"mode"` // manual | automated
 	Aware              bool       `json:"aware"`
-	SessionID          string     `json:"session_id,omitempty"`
-	MessageID          string     `json:"message_id,omitempty"`
-	Attempts           int        `json:"attempts"`
-	Error              string     `json:"error,omitempty"`
-	ClaimedAt          *time.Time `json:"claimed_at,omitempty"`
 	PromotionSessionID string     `json:"promotion_session_id,omitempty"`
 }
 
@@ -187,16 +165,6 @@ type InboxView struct {
 	EntryKind   EntryKind `json:"entry_kind"`
 	EntryText   string    `json:"entry_text"`
 	EntryAuthor Actor     `json:"entry_author"`
-}
-
-// Alert is a user-facing automation failure/pause notice.
-type Alert struct {
-	ID         string    `json:"id"`
-	AgentID    string    `json:"agent_id"`
-	PostID     string    `json:"post_id"`
-	Message    string    `json:"message"`
-	CreatedAt  time.Time `json:"created_at"`
-	NotifiedAt time.Time `json:"notified_at,omitempty"`
 }
 
 // ListFilter narrows a board list query.
@@ -236,21 +204,18 @@ type PostSummary struct {
 // PostView is a post plus its entries and the actor's state.
 type PostView struct {
 	Post
-	Entries    []Entry     `json:"entries"`
-	Subscribed bool        `json:"subscribed"`
-	Aware      bool        `json:"aware"`
-	Automation *Automation `json:"automation,omitempty"`
-	Unread     int         `json:"unread"`
+	Entries    []Entry `json:"entries"`
+	Subscribed bool    `json:"subscribed"`
+	Aware      bool    `json:"aware"`
+	Unread     int     `json:"unread"`
 	// Omitted counts messages dropped by a positive --limit.
 	Omitted int `json:"omitted,omitempty"`
 }
 
 // Delivery is one recipient resolved for an entry.
 type Delivery struct {
-	AgentID   string `json:"agent_id"`
-	Mode      string `json:"mode"` // manual | automated
-	Aware     bool   `json:"aware"`
-	SessionID string `json:"session_id,omitempty"`
+	AgentID string `json:"agent_id"`
+	Aware   bool   `json:"aware"`
 }
 
 func newID(prefix string) string {
@@ -261,7 +226,7 @@ func newID(prefix string) string {
 	return prefix + hex.EncodeToString(raw[:])
 }
 
-// NewClaimToken returns a fresh token for an automation inbox claim.
+// NewClaimToken returns a fresh token for a manual promotion claim.
 func NewClaimToken() string { return newID("clm_") }
 
 func deriveTitle(text string) string {

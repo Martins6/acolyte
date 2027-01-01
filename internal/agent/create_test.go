@@ -361,7 +361,7 @@ func TestCreateAdoptKeepsStoredBoardMode(t *testing.T) {
 	if err := st.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
-	changes, err := workspace.PlanBoardArtifacts(ws, false, false)
+	changes, err := workspace.PlanBoardArtifacts(ws, false)
 	if err != nil {
 		t.Fatalf("PlanBoardArtifacts(disable) error: %v", err)
 	}
@@ -385,6 +385,36 @@ func TestCreateAdoptKeepsStoredBoardMode(t *testing.T) {
 	raw, ok, err := st.Orch().GetSetting("communication.board")
 	if err != nil || !ok || !strings.Contains(raw, "disable") {
 		t.Errorf("communication.board = %q, %v, %v; want stored disable", raw, ok, err)
+	}
+}
+
+func TestCreateAdoptCleansLegacyBoardArtifactsWhenDisabled(t *testing.T) {
+	_, ws := setup(t)
+	cfg := createTestConfig(t, `{}`)
+	if _, err := Create(context.Background(), CreateOptions{Name: "valet", Workspace: ws, Config: cfg}); err != nil {
+		t.Fatalf("Create() error: %v", err)
+	}
+	heartbeatPath := filepath.Join(ws, ".acolyte", "HEARTBEAT.md")
+	legacy := "# Heartbeat\n- keep me\n\n<!-- acolyte:board -->\n## Board inbox\n<!-- /acolyte:board -->\n"
+	if err := os.WriteFile(heartbeatPath, []byte(legacy), 0644); err != nil {
+		t.Fatalf("write legacy HEARTBEAT.md: %v", err)
+	}
+
+	// Adoption must run the artifact migration even when the effective board
+	// mode is disabled.
+	if _, err := Create(context.Background(), CreateOptions{Name: "valet", Workspace: ws, Config: cfg}); err != nil {
+		t.Fatalf("Create(adopt) error: %v", err)
+	}
+	raw, err := os.ReadFile(heartbeatPath)
+	if err != nil {
+		t.Fatalf("read HEARTBEAT.md: %v", err)
+	}
+	got := string(raw)
+	if strings.Contains(got, "acolyte:board") || strings.Contains(got, "Board inbox") {
+		t.Errorf("legacy board block not removed: %q", got)
+	}
+	if !strings.Contains(got, "keep me") {
+		t.Errorf("user heartbeat content lost: %q", got)
 	}
 }
 
@@ -880,7 +910,7 @@ func TestCreateRejectsLegacyWorkspace(t *testing.T) {
 
 func TestCreateBoardSkill(t *testing.T) {
 	_, ws := setup(t)
-	cfg := createTestConfig(t, `{"communication":{"board":{"mode":"skill","args":{"heartbeat":true}}}}`)
+	cfg := createTestConfig(t, `{"communication":{"board":{"mode":"skill"}}}`)
 	if _, err := Create(context.Background(), CreateOptions{
 		Name:      "valet",
 		Workspace: ws,
@@ -914,8 +944,8 @@ func TestCreateBoardSkill(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read HEARTBEAT.md: %v", err)
 	}
-	if !strings.Contains(string(heartbeat), "acolyte:board") || !strings.Contains(string(heartbeat), "notify-user") {
-		t.Errorf("HEARTBEAT.md = %q", heartbeat)
+	if strings.Contains(string(heartbeat), "acolyte:board") {
+		t.Errorf("HEARTBEAT.md got a board block: %q", heartbeat)
 	}
 
 	st, err := store.Open(ws)

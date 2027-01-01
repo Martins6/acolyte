@@ -41,8 +41,8 @@ func init() {
 	boardCmd.AddCommand(boardSubscribeCmd)
 	boardSubscribeCmd.Flags().BoolVar(&boardSubscribeAll, "all", false, "apply to every post the agent is invited to")
 	boardSubscribeCmd.Flags().BoolVar(&boardSubscribeOff, "off", false, "unsubscribe/mute instead of subscribe")
-	boardSubscribeCmd.Flags().BoolVar(&boardSubscribeAware, "aware", false, "include pings in the heartbeat summary")
-	boardSubscribeCmd.Flags().BoolVar(&boardSubscribeSilent, "silent", false, "queue pings without the heartbeat summary")
+	boardSubscribeCmd.Flags().BoolVar(&boardSubscribeAware, "aware", false, "mark pings aware in status and inbox")
+	boardSubscribeCmd.Flags().BoolVar(&boardSubscribeSilent, "silent", false, "queue pings as silent in status and inbox")
 }
 
 type boardSubscribeOptions struct {

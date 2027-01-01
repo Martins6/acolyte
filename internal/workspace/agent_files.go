@@ -146,53 +146,6 @@ export default tool({
 })
 `
 
-const agentBoardReplyTool = `import { tool } from "@opencode-ai/plugin"
-import { execFile } from "node:child_process"
-import { promisify } from "node:util"
-
-const execFileAsync = promisify(execFile)
-
-// A reply echoes the stored entry and any quoted text; keep the same bound as
-// board_read.
-const maxBuffer = 32 * 1024 * 1024
-
-export default tool({
-  description: "Reply to one internal board post.",
-  args: {
-    post: tool.schema.string().describe("Board post id"),
-    text: tool.schema.string().describe("Message text"),
-    reply_to: tool.schema
-      .string()
-      .optional()
-      .describe("Optional entry id, prefix, or #seq to quote"),
-  },
-  async execute({ post, text, reply_to }, context) {
-    const workspace = context.directory || process.env.ACOLYTE_WORKSPACE_PATH || process.cwd()
-    const binary = process.env.ACOLYTE_BIN || "acolyte"
-    const args = ["board", "message", "--workspace-folder", workspace]
-    if (context.sessionID) {
-      args.push("--session-id", context.sessionID)
-    }
-    if (reply_to) {
-      args.push("--reply-to", reply_to)
-    }
-    // Stop flag parsing before the model-controlled post and text; otherwise
-    // text like "--file=/etc/passwd" would be parsed as an option.
-    args.push("--json", "--", post, text)
-    try {
-      const { stdout } = await execFileAsync(binary, args, { maxBuffer })
-      return { content: (stdout || "{}").trim(), metadata: { post, workspace } }
-    } catch (error) {
-      const detail =
-        error && typeof error === "object" && "stderr" in error
-          ? String(error.stderr || "").trim()
-          : ""
-      throw new Error(detail || "acolyte board_reply failed")
-    }
-  },
-})
-`
-
 const agentUserContent = `# User Information
 
 [Critical information about the user will be filled here]

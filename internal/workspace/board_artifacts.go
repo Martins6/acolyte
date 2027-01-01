@@ -14,14 +14,65 @@ import (
 const (
 	BoardSkillPath = ".agents/skills/board/SKILL.md"
 
-	BoardReadToolPath  = ".opencode/tools/board_read.ts"
-	BoardReplyToolPath = ".opencode/tools/board_reply.ts"
+	BoardReadToolPath = ".opencode/tools/board_read.ts"
 
 	boardMarkerStart = "<!-- acolyte:board -->"
 	boardMarkerEnd   = "<!-- /acolyte:board -->"
 
 	boardSkillMarker = "<!-- acolyte:managed:board-skill -->"
+
+	legacyBoardReplyToolPath = ".opencode/tools/board_reply.ts"
 )
+
+// legacyBoardReplyToolContent is the exact board_reply tool earlier releases
+// scaffolded. Board automation is gone, so an exact match is planned for
+// deletion; any locally modified file is left untouched.
+const legacyBoardReplyToolContent = `import { tool } from "@opencode-ai/plugin"
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
+
+const execFileAsync = promisify(execFile)
+
+// A reply echoes the stored entry and any quoted text; keep the same bound as
+// board_read.
+const maxBuffer = 32 * 1024 * 1024
+
+export default tool({
+  description: "Reply to one internal board post.",
+  args: {
+    post: tool.schema.string().describe("Board post id"),
+    text: tool.schema.string().describe("Message text"),
+    reply_to: tool.schema
+      .string()
+      .optional()
+      .describe("Optional entry id, prefix, or #seq to quote"),
+  },
+  async execute({ post, text, reply_to }, context) {
+    const workspace = context.directory || process.env.ACOLYTE_WORKSPACE_PATH || process.cwd()
+    const binary = process.env.ACOLYTE_BIN || "acolyte"
+    const args = ["board", "message", "--workspace-folder", workspace]
+    if (context.sessionID) {
+      args.push("--session-id", context.sessionID)
+    }
+    if (reply_to) {
+      args.push("--reply-to", reply_to)
+    }
+    // Stop flag parsing before the model-controlled post and text; otherwise
+    // text like "--file=/etc/passwd" would be parsed as an option.
+    args.push("--json", "--", post, text)
+    try {
+      const { stdout } = await execFileAsync(binary, args, { maxBuffer })
+      return { content: (stdout || "{}").trim(), metadata: { post, workspace } }
+    } catch (error) {
+      const detail =
+        error && typeof error === "object" && "stderr" in error
+          ? String(error.stderr || "").trim()
+          : ""
+      throw new Error(detail || "acolyte board_reply failed")
+    }
+  },
+})
+`
 
 var boardAgentsBlock = strings.Join([]string{
 	boardMarkerStart,
@@ -32,16 +83,6 @@ var boardAgentsBlock = strings.Join([]string{
 var boardConfigBlock = strings.Join([]string{
 	boardMarkerStart,
 	"- **Internal board** — `acolyte board`: post + ordered messages; pings land in `acolyte board inbox`.",
-	boardMarkerEnd,
-}, "\n")
-
-var boardHeartbeatBlock = strings.Join([]string{
-	boardMarkerStart,
-	"## Board inbox",
-	"- Check `acolyte board inbox --json` for unread pings.",
-	"- Check `acolyte board status --json` for automation alerts.",
-	"- If there are unread pings or alerts, tell the user with `acolyte notify-user \"Board: ...\"`.",
-	"- Do not reply to board pings from the heartbeat; the board inbox is the place to respond.",
 	boardMarkerEnd,
 }, "\n")
 
@@ -72,27 +113,90 @@ var BoardSkillContent = strings.Join([]string{
 	"acolyte board read <post>",
 	"acolyte board inbox --json",
 	"acolyte board inbox read <post>",
+	"acolyte board inbox promote <post>",
 	"acolyte board subscribe <post> --aware   # or --silent",
 	"acolyte board subscribe --all --aware",
-	"acolyte board automate <post>",
 	"acolyte board status --json",
 	"```",
 	"",
 	"## Rules",
 	"",
+	"- The board is communication only: it never runs turns automatically.",
 	"- The board inbox is personal. Never assume another agent was pinged.",
 	"- `notify-user` is for the human; it does not put anything in a board post.",
-	"- Reply in the board with `acolyte board message`; the final text of an automated",
-	"  board turn is not delivered to the user.",
-	"- `--aware` includes pings in the heartbeat summary; `--silent` keeps them in the",
-	"  queue only.",
-	"- `--automate` enables a dedicated background session for that agent+post.",
-	"  Stay silent when you cannot contribute, and be succinct.",
+	"- Reply in the board with `acolyte board message`; pick up unread pings",
+	"  explicitly with `acolyte board inbox promote <post>`.",
+	"- `--aware` marks pings aware in status and inbox; `--silent` queues them as silent.",
 	"- Attach files with `--file`; add `--copy` when the file must survive its source",
 	"  workspace. Regex/photo attachments are read by absolute path.",
 	"- Use `--json` for machine-readable output and `--as user` to act as the human.",
 	"",
 }, "\n")
+
+// legacyBoardSkillContents holds prior Acolyte-generated board skill bodies
+// that workspaces may still carry from earlier releases. They remain
+// Acolyte-managed (so enabling updates them and disabling deletes them) while
+// any other marker-bearing body is treated as a local edit and refused.
+var legacyBoardSkillContents = []string{
+	strings.Join([]string{
+		"---",
+		"name: board",
+		"description: Coordinate with other agents and the user through the internal board.",
+		"metadata:",
+		"  opencode/autoinvoke: true",
+		"---",
+		"",
+		boardSkillMarker,
+		"",
+		"# Internal board",
+		"",
+		"A board post is one conversation: an opening post followed by an ordered list of",
+		"messages. Posts are participants-only; the user is always implicit.",
+		"",
+		"## Commands",
+		"",
+		"```bash",
+		"acolyte board list --unread --json",
+		"acolyte board show <post> --json",
+		"acolyte board post \"topic\" --with <agent> --tag <tag> --json",
+		"acolyte board message <post> \"reply\" --json",
+		"acolyte board read <post>",
+		"acolyte board inbox --json",
+		"acolyte board inbox read <post>",
+		"acolyte board subscribe <post> --aware   # or --silent",
+		"acolyte board subscribe --all --aware",
+		"acolyte board automate <post>",
+		"acolyte board status --json",
+		"```",
+		"",
+		"## Rules",
+		"",
+		"- The board inbox is personal. Never assume another agent was pinged.",
+		"- `notify-user` is for the human; it does not put anything in a board post.",
+		"- Reply in the board with `acolyte board message`; the final text of an automated",
+		"  board turn is not delivered to the user.",
+		"- `--aware` includes pings in the heartbeat summary; `--silent` keeps them in the",
+		"  queue only.",
+		"- `--automate` enables a dedicated background session for that agent+post.",
+		"  Stay silent when you cannot contribute, and be succinct.",
+		"- Attach files with `--file`; add `--copy` when the file must survive its source",
+		"  workspace. Regex/photo attachments are read by absolute path.",
+		"- Use `--json` for machine-readable output and `--as user` to act as the human.",
+		"",
+	}, "\n"),
+}
+
+func isKnownBoardSkill(content string) bool {
+	if content == BoardSkillContent {
+		return true
+	}
+	for _, legacy := range legacyBoardSkillContents {
+		if content == legacy {
+			return true
+		}
+	}
+	return false
+}
 
 // ArtifactChange is one planned file write or delete under an agent workspace.
 type ArtifactChange struct {
@@ -105,7 +209,7 @@ type ArtifactChange struct {
 
 // PlanBoardArtifacts plans the opt-in board files. It returns only real
 // changes; a missing marker or skill file is skipped.
-func PlanBoardArtifacts(workspace string, enabled, heartbeat bool) ([]ArtifactChange, error) {
+func PlanBoardArtifacts(workspace string, enabled bool) ([]ArtifactChange, error) {
 	var changes []ArtifactChange
 
 	skill, err := planSkill(workspace, enabled)
@@ -116,6 +220,14 @@ func PlanBoardArtifacts(workspace string, enabled, heartbeat bool) ([]ArtifactCh
 		changes = append(changes, skill)
 	}
 
+	legacyTool, err := planLegacyBoardReplyTool(workspace)
+	if err != nil {
+		return nil, err
+	}
+	if legacyTool.Path != "" {
+		changes = append(changes, legacyTool)
+	}
+
 	for _, item := range []struct {
 		path  string
 		block string
@@ -123,7 +235,9 @@ func PlanBoardArtifacts(workspace string, enabled, heartbeat bool) ([]ArtifactCh
 	}{
 		{"AGENTS.md", boardAgentsBlock, enabled},
 		{".acolyte/CONFIG.md", boardConfigBlock, enabled},
-		{".acolyte/HEARTBEAT.md", boardHeartbeatBlock, enabled && heartbeat},
+		// The legacy board heartbeat block is removed on every plan so
+		// upgrades clean it up while preserving surrounding user content.
+		{".acolyte/HEARTBEAT.md", "", false},
 	} {
 		change, err := planMarker(workspace, item.path, item.block, item.on)
 		if err != nil {
@@ -141,55 +255,62 @@ func planSkill(workspace string, enabled bool) (ArtifactChange, error) {
 	if err != nil {
 		return ArtifactChange{}, err
 	}
-	if enabled {
-		if !exists {
-			return ArtifactChange{Path: BoardSkillPath, After: BoardSkillContent, Action: "create"}, nil
-		}
-		if !strings.Contains(before, boardSkillMarker) {
-			return ArtifactChange{}, fmt.Errorf("workspace: %s exists and is not Acolyte-managed; refusing to overwrite", BoardSkillPath)
-		}
-		if before != BoardSkillContent {
-			return ArtifactChange{}, fmt.Errorf("workspace: %s has local changes; refusing to overwrite (restore it or remove it first)", BoardSkillPath)
-		}
-		return ArtifactChange{}, nil
-	}
 	if !exists {
-		return ArtifactChange{}, nil
+		if !enabled {
+			return ArtifactChange{}, nil
+		}
+		return ArtifactChange{Path: BoardSkillPath, After: BoardSkillContent, Action: "create"}, nil
 	}
 	if !strings.Contains(before, boardSkillMarker) {
+		if enabled {
+			return ArtifactChange{}, fmt.Errorf("workspace: %s exists and is not Acolyte-managed; refusing to overwrite", BoardSkillPath)
+		}
 		return ArtifactChange{}, fmt.Errorf("workspace: %s is not Acolyte-managed; refusing to delete", BoardSkillPath)
 	}
-	if before != BoardSkillContent {
+	if !isKnownBoardSkill(before) {
+		if enabled {
+			return ArtifactChange{}, fmt.Errorf("workspace: %s has local changes; refusing to overwrite (restore it or remove it first)", BoardSkillPath)
+		}
 		return ArtifactChange{}, fmt.Errorf("workspace: %s has local changes; refusing to delete (remove it manually if intended)", BoardSkillPath)
 	}
-	return ArtifactChange{Path: BoardSkillPath, Before: before, Delete: true, Action: "delete"}, nil
+	if !enabled {
+		return ArtifactChange{Path: BoardSkillPath, Before: before, Delete: true, Action: "delete"}, nil
+	}
+	if before == BoardSkillContent {
+		return ArtifactChange{}, nil
+	}
+	return ArtifactChange{Path: BoardSkillPath, Before: before, After: BoardSkillContent, Action: "update"}, nil
 }
 
-// EnsureBoardTools creates the board tool files when they are missing. It
-// never overwrites an existing file.
-func EnsureBoardTools(workspace string) error {
-	files := map[string]string{
-		BoardReadToolPath:  agentBoardReadTool,
-		BoardReplyToolPath: agentBoardReplyTool,
+// ValidateBoardReadTool verifies the workspace's board_read tool is the
+// Acolyte-generated implementation. Promotion runs under deny-by-default
+// permissions that allow only this tool, so a missing or modified file must
+// refuse the promotion instead of allowing arbitrary code.
+func ValidateBoardReadTool(workspace string) error {
+	content, exists, err := readArtifact(workspace, BoardReadToolPath)
+	if err != nil {
+		return err
 	}
-	for path, content := range files {
-		before, exists, err := readArtifact(workspace, path)
-		if err != nil {
-			return err
-		}
-		if exists {
-			if before != content {
-				return fmt.Errorf("workspace: %s is not the Acolyte board tool; refusing automation", path)
-			}
-			continue
-		}
-		if err := ApplyArtifactChanges(workspace, []ArtifactChange{{
-			Path: path, After: content, Action: "create",
-		}}); err != nil {
-			return err
-		}
+	if !exists {
+		return fmt.Errorf("workspace: %s is missing; refusing promotion (restore it or re-run `acolyte new`)", BoardReadToolPath)
+	}
+	if content != agentBoardReadTool {
+		return fmt.Errorf("workspace: %s is not the Acolyte board_read tool; refusing promotion", BoardReadToolPath)
 	}
 	return nil
+}
+
+// planLegacyBoardReplyTool removes the exact board_reply tool earlier releases
+// scaffolded. Locally modified copies are left untouched.
+func planLegacyBoardReplyTool(workspace string) (ArtifactChange, error) {
+	before, exists, err := readArtifact(workspace, legacyBoardReplyToolPath)
+	if err != nil || !exists {
+		return ArtifactChange{}, err
+	}
+	if before != legacyBoardReplyToolContent {
+		return ArtifactChange{}, nil
+	}
+	return ArtifactChange{Path: legacyBoardReplyToolPath, Before: before, Delete: true, Action: "delete"}, nil
 }
 
 func planMarker(workspace, relative, block string, enabled bool) (ArtifactChange, error) {

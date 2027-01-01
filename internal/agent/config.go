@@ -51,18 +51,7 @@ type CommunicationConfig struct {
 
 // BoardConfig selects the internal board awareness mode.
 type BoardConfig struct {
-	Mode string     `json:"mode"`
-	Args *BoardArgs `json:"args,omitempty"`
-}
-
-// BoardArgs configures optional board artifacts.
-type BoardArgs struct {
-	Heartbeat bool `json:"heartbeat,omitempty"`
-}
-
-// Heartbeat reports whether the opt-in HEARTBEAT.md block is requested.
-func (b BoardConfig) Heartbeat() bool {
-	return b.Args != nil && b.Args.Heartbeat
+	Mode string `json:"mode"`
 }
 
 // TelegramConfig holds non-secret Telegram settings.
