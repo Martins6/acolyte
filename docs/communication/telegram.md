@@ -22,7 +22,8 @@ the daemon starts one and warns about the rest.
 
 - Receives Telegram updates (messages, photos, documents, audio, voice, video).
 - Checks the sender against `telegram.allowed_users` (numeric ID or `@username`, case-insensitive).
-  Unauthorized senders receive a short refusal and are not admitted.
+  Unauthorized senders receive a short refusal in a private chat and are ignored in a group chat;
+  neither is admitted.
 - Records `tg_update_id` for dedup and stores the inbound envelope as a pending replay payload.
 - Reacts with 👀 on every accepted inbound message (allowed sender, first delivery of that update)
   through `setMessageReaction`. Best-effort: a failure is logged and never blocks admission.
@@ -42,6 +43,30 @@ the daemon starts one and warns about the rest.
   and media is retried by replay. The Envelope carries the absolute path and a prompt of the form
   `File located at: <path>\n\nUser message: <caption>`.
 - Hands each Envelope to the Orchestrator's inbound sink.
+
+## Group chats
+
+A group or supergroup chat is a separate thread (`telegram:<chat_id>`, negative id) with its own
+OpenCode session. Every participant must be listed in `telegram.allowed_users`; the check is per
+sender, so one allowed member is enough for the chat to reach the agent.
+
+Telegram only delivers **all** group messages to a bot when its privacy mode is disabled
+(`@BotFather` → `/setprivacy` → the bot → Disable) or the bot is a group admin. With the default
+privacy mode the bot receives only commands, `@username` mentions, and replies to its own
+messages — which already amounts to `mentions` admission below.
+
+`telegram.group_mode` selects how group messages are admitted:
+
+- `all` (default) — every allowed group message is admitted.
+- `mentions` — only messages addressed to the bot are admitted: an `@username` mention naming the
+  bot in the message text or caption, a reply to one of the bot's own messages, or a slash command
+  aimed at it (`/cmd` or `/cmd@<botname>`). A command naming another bot is not addressed to this
+  one. Ignored messages leave no inbound row, no 👀 reaction, no typing action, and no turn.
+
+In a group or supergroup the router prefixes the prompt with the sender — `@username: <text>` when
+the username is known, otherwise `user <id>: <text>` — so the agent can tell participants apart in
+a session that has several speakers. The adapter records the chat type on every inbound envelope
+(`telegram_chat_type` in the meta); private chats have one participant and stay unlabelled.
 
 ## Commands
 
@@ -139,6 +164,8 @@ Non-secret settings live in `comm_tg_settings`, seeded by `acolyte new`:
 - `telegram.allowed_users` — JSON array of numeric IDs or `@usernames`.
 - `telegram.still_processing_after` — Go duration for the slow-turn notice (default `15m`);
   `off` disables it. Telegram-only; other modules keep their own procedures.
+- `telegram.group_mode` — `all` (default) or `mentions`; how non-private chats are admitted
+  (see [Group chats](#group-chats)).
 
 The bot **token** is a secret resolved from four layers, highest first: `--env
 TELEGRAM_BOT_TOKEN=…` on the invocation, the process environment, `<workspace>/.env`, then
@@ -151,6 +178,7 @@ Runtime config mutation is available without re-running `acolyte new`:
 acolyte config valet set communication.channels '["telegram"]'
 acolyte config valet set communication.telegram.allowed_users '@alice,@bob'
 acolyte config valet set communication.telegram.still_processing_after 30m
+acolyte config valet set communication.telegram.group_mode mentions
 ```
 
 See `docs/orchestrator/config.md` for validation, `--dry-run`, and the full key list.

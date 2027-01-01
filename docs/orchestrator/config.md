@@ -46,6 +46,7 @@ Supported keys and their values:
 | `communication.channels` | JSON array of channels (v0: `telegram` only; `[]` disables all channels) | `comm_tg_settings.channels` |
 | `communication.telegram.allowed_users` | JSON array **or** comma-separated list | normalized (trimmed, empties dropped, deduped) into `comm_tg_settings.telegram.allowed_users` |
 | `communication.telegram.still_processing_after` | Go duration (`15m`, `1h`) or `off` | positive duration, or `off` to disable the slow-turn notice; default `15m` |
+| `communication.telegram.group_mode` | `all` or `mentions` | how non-private chats are admitted: `all` (default) admits every allowed group message, `mentions` admits only messages addressed to the bot (`@mention`, reply to it, or a command aimed at it) |
 | `communication.board` | `{"mode":"skill"\|"disable","args":{"heartbeat":bool}}` or `null` | stores `orch_settings.communication.board`; `skill` installs `.agents/skills/board/SKILL.md` + `AGENTS.md`/`.acolyte/CONFIG.md` markers; `args.heartbeat:true` adds the `.acolyte/HEARTBEAT.md` block; `disable` removes them but does not block invites or pings |
 | `schedule.timezone` | IANA name (or empty to clear) | `orch_settings.schedule.timezone`; existing `dream`/`heartbeat` jobs get the new timezone and a recomputed `next_run_at` |
 | `schedule.heartbeat_minutes` | integer `>= 0` | `0` deletes the `heartbeat` job; `>0` upserts it as `@every <n>m` with `args {"interval": n}` |
@@ -151,6 +152,7 @@ acolyte config valet set memory-load null
 acolyte config valet set communication.telegram.allowed_users '@alice, @bob'
 acolyte config valet set communication.telegram.still_processing_after 30m
 acolyte config valet set communication.telegram.still_processing_after off   # disable the notice
+acolyte config valet set communication.telegram.group_mode mentions          # groups: only messages addressed to the bot
 acolyte config valet set communication.channels '[]'   # disable channels
 
 # Internal board awareness

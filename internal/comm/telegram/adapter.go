@@ -100,6 +100,9 @@ type Adapter struct {
 	// Start. It is used to tell `/command@bot` mentions aimed at this bot from
 	// mentions of another bot in the same chat.
 	username string
+	// botID is this bot's own user id, resolved on Start with username. A
+	// reply to one of its messages counts as addressing it in a group chat.
+	botID int64
 
 	api  API
 	bot  *bot.Bot
@@ -222,6 +225,7 @@ func (a *Adapter) Start(ctx context.Context, sink comm.InboundSink) error {
 		log.Printf("telegram: resolve bot username for %s: %v", a.agent.Name, media.RedactToken(err, a.token))
 	} else if me != nil {
 		a.username = normalizeUsername(me.Username)
+		a.botID = me.ID
 	}
 	identityCancel()
 	// The command menu is a convenience for users; a registration failure

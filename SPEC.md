@@ -987,6 +987,15 @@ notify-user`** = user-only, never agent, never session (v0 `notify`) (§10.4).
     session. `setMyCommands` registers `/new`, which clears the `telegram:<chat_id>` → session mapping
     under the thread lock and replies without a model turn (an `@mention` must name this bot);
     only the last assistant message with text is delivered per turn.
+33. **Group chats are attributed and gated.** A Telegram group or supergroup is its own thread
+    (`telegram:<chat_id>`, its own OpenCode session). The adapter records `telegram_chat_type` on
+    every inbound envelope and the router labels group prompts with the sender (`@username: …`, or
+    `user <id>: …` when no username is known) so a shared session can tell speakers apart; private
+    chats stay unlabelled. `communication.telegram.group_mode` selects group admission: `all`
+    (default) admits every allowed group message; `mentions` admits only messages addressed to the
+    bot (an `@username` mention, a reply to one of its messages, or a command aimed at it). Ignored
+    group messages leave no inbound row, 👀 reaction, typing action, or turn. Unauthorized senders
+    are refused only in private chats; group messages from them are ignored.
 
 **[OPEN] forks:**
 None.

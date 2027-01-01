@@ -167,7 +167,7 @@ func (r *Router) HandleInbound(ctx context.Context, agent registry.Agent, env en
 	unlock := r.lockThread(env.Thread)
 	defer unlock()
 
-	text := buildInboundPrompt(env.Content.Text, env.Content.Media)
+	text := turnPrompt(env)
 	if text == "" {
 		return fmt.Errorf("comm: inbound envelope has no text or media")
 	}
@@ -178,7 +178,7 @@ func (r *Router) HandleInbound(ctx context.Context, agent registry.Agent, env en
 	}
 	defer release()
 
-	if name, mention, ok := parseCommand(env.Content.Text); ok && name == CommandNew && commandAddressedToBot(mention, env.Meta) {
+	if name, mention, ok := ParseCommand(env.Content.Text); ok && name == CommandNew && commandAddressedToBot(mention, env.Meta) {
 		if _, err := st.Orch().DeleteSession(env.Thread); err != nil {
 			return fmt.Errorf("comm: reset session for thread %q: %w", env.Thread, err)
 		}
@@ -773,7 +773,54 @@ func (r *Router) sendSystemNotice(ctx context.Context, st *store.Store, agent re
 	return r.outbound(ctx, agent, out)
 }
 
-const mediaPathLinePrefix = "File located at: "
+const (
+	mediaPathLinePrefix = "File located at: "
+	// telegramChatTypeMeta carries the Telegram chat type ("private", "group",
+	// "supergroup", "channel") on inbound envelopes.
+	telegramChatTypeMeta = "telegram_chat_type"
+)
+
+// turnPrompt renders the text admitted into the OpenCode session for one
+// inbound envelope: the content plus media path markers, labelled with the
+// sender when the chat is shared. A private chat has a single participant and
+// stays unlabelled; a group session mixes several speakers, so the agent is
+// told who said what.
+func turnPrompt(env envelope.Envelope) string {
+	text := buildInboundPrompt(env.Content.Text, env.Content.Media)
+	if text == "" || !sharedChat(env.Meta) {
+		return text
+	}
+	label := senderLabel(env.From)
+	if label == "" {
+		return text
+	}
+	return label + ": " + text
+}
+
+// sharedChat reports whether the inbound came from a multi-participant chat.
+// The Telegram adapter records the chat type on every inbound envelope; only
+// group and supergroup chats are shared. A missing or private chat type keeps
+// the unlabelled prompt.
+func sharedChat(meta map[string]any) bool {
+	chatType, _ := meta[telegramChatTypeMeta].(string)
+	return chatType == "group" || chatType == "supergroup"
+}
+
+// senderLabel names the participant behind a shared-chat inbound: @username
+// when the channel knows one, otherwise user <id>.
+func senderLabel(from envelope.Party) string {
+	name := strings.TrimSpace(from.Name)
+	if name != "" {
+		if strings.HasPrefix(name, "@") {
+			return name
+		}
+		return "@" + name
+	}
+	if id := strings.TrimSpace(from.ID); id != "" {
+		return "user " + id
+	}
+	return ""
+}
 
 // buildInboundPrompt combines envelope text with resolved media paths. A path
 // already present as an exact marker line (for example the richer prompt built

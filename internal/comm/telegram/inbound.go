@@ -20,13 +20,22 @@ func (a *Adapter) handleUpdate(ctx context.Context, _ *bot.Bot, update *models.U
 		return
 	}
 	msg := update.Message
+	privateChat := msg.Chat.Type == models.ChatTypePrivate
 	if !a.isAllowed(msg.From.ID, msg.From.Username) {
-		a.reply(ctx, msg.Chat.ID, "You are not authorized to use this bot.", 0)
+		// Only a private chat gets a refusal: answering in a group would
+		// broadcast the bot's refusal to every member on every stray message.
+		if privateChat {
+			a.reply(ctx, msg.Chat.ID, "You are not authorized to use this bot.", 0)
+		}
+		return
+	}
+	if !privateChat && !a.admitsGroupMessage(msg) {
+		// Unaddressed group traffic is dropped before anything is recorded:
+		// no inbound row, no reaction, no typing, no turn.
 		return
 	}
 
 	now := a.now()
-	privateChat := msg.Chat.Type == models.ChatTypePrivate
 	if err := a.store.CommTG().UpsertChat(msg.Chat.ID, msg.From.Username, true, privateChat, now); err != nil {
 		log.Printf("telegram: upsert chat for %s: %v", a.agent.Name, err)
 	}
@@ -79,6 +88,7 @@ func (a *Adapter) baseEnvelope(msg *models.Message, updateID int64) envelope.Env
 		"telegram_update_id":    updateID,
 		"telegram_message_id":   int64(msg.ID),
 		"telegram_chat_id":      msg.Chat.ID,
+		"telegram_chat_type":    string(msg.Chat.Type),
 		"telegram_user_id":      msg.From.ID,
 		"telegram_bot_username": a.username,
 	}
