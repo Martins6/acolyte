@@ -881,6 +881,131 @@ func TestRouterPromptIncludesMedia(t *testing.T) {
 	}
 }
 
+// TestRouterLabelsSenderInSharedChats covers sender attribution: a group
+// session mixes several speakers, so the prompt names the sender; a private
+// chat has one participant and keeps the bare message.
+func TestRouterLabelsSenderInSharedChats(t *testing.T) {
+	tests := []struct {
+		name     string
+		chatType string
+		from     envelope.Party
+		text     string
+		media    []string
+		want     string
+	}{
+		{
+			name:     "group chat prefixes the sender username",
+			chatType: "group",
+			from:     envelope.Party{Kind: envelope.PartyUser, ID: "42", Name: "mariana"},
+			text:     "hello",
+			want:     "@mariana: hello",
+		},
+		{
+			name:     "supergroup chat prefixes the sender username",
+			chatType: "supergroup",
+			from:     envelope.Party{Kind: envelope.PartyUser, ID: "42", Name: "mariana"},
+			text:     "hello",
+			want:     "@mariana: hello",
+		},
+		{
+			name:     "sender without username falls back to the user id",
+			chatType: "group",
+			from:     envelope.Party{Kind: envelope.PartyUser, ID: "42"},
+			text:     "hello",
+			want:     "user 42: hello",
+		},
+		{
+			name:     "username already carrying @ is not doubled",
+			chatType: "group",
+			from:     envelope.Party{Kind: envelope.PartyUser, ID: "42", Name: "@mariana"},
+			text:     "hello",
+			want:     "@mariana: hello",
+		},
+		{
+			name:     "group media prompt is labelled too",
+			chatType: "group",
+			from:     envelope.Party{Kind: envelope.PartyUser, ID: "42", Name: "mariana"},
+			media:    []string{"/tmp/photo.jpg"},
+			want:     "@mariana: File located at: /tmp/photo.jpg",
+		},
+		{
+			name:     "private chat stays unlabelled",
+			chatType: "private",
+			from:     envelope.Party{Kind: envelope.PartyUser, ID: "42", Name: "alice"},
+			text:     "hello",
+			want:     "hello",
+		},
+		{
+			name: "missing chat type stays unlabelled",
+			from: envelope.Party{Kind: envelope.PartyUser, ID: "42", Name: "alice"},
+			text: "hello",
+			want: "hello",
+		},
+		{
+			name:     "group sender with no identity keeps the bare message",
+			chatType: "group",
+			from:     envelope.Party{Kind: envelope.PartyUser},
+			text:     "hello",
+			want:     "hello",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newRouterHarness(t, 1)
+			contentType := envelope.ContentText
+			if len(tt.media) > 0 {
+				contentType = envelope.ContentMedia
+			}
+			env := envelope.New(envelope.DirectionIn, "telegram", envelope.TelegramThread(10),
+				tt.from,
+				envelope.Party{Kind: envelope.PartyAgent, ID: "valet"},
+				envelope.Content{Type: contentType, Text: tt.text, Media: tt.media})
+			if tt.chatType != "" {
+				env.Meta = map[string]any{"telegram_chat_type": tt.chatType}
+			}
+			h.seedInbound(t, env, 200)
+			if err := h.router.HandleInbound(context.Background(), h.agent, env); err != nil {
+				t.Fatalf("HandleInbound() error: %v", err)
+			}
+			if len(h.turn.prompts) != 1 {
+				t.Fatalf("prompts = %d, want 1", len(h.turn.prompts))
+			}
+			if got := h.turn.prompts[0]; got != tt.want {
+				t.Errorf("prompt = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRouterGroupNewCommandStillResetsSession guards the command path in a
+// shared chat: the sender label must not stop `/new` from being recognized.
+func TestRouterGroupNewCommandStillResetsSession(t *testing.T) {
+	h := newRouterHarness(t, 1)
+	thread := envelope.TelegramThread(-100123)
+	h.seedSession(t, thread, "ses_old")
+	env := envelope.New(envelope.DirectionIn, "telegram", thread,
+		envelope.Party{Kind: envelope.PartyUser, ID: "42", Name: "mariana"},
+		envelope.Party{Kind: envelope.PartyAgent, ID: "valet"},
+		envelope.Content{Type: envelope.ContentText, Text: "/new"})
+	env.Meta = map[string]any{
+		"telegram_chat_type":    "group",
+		"telegram_bot_username": "acolyte_bot",
+	}
+	h.seedInbound(t, env, 201)
+	if err := h.router.HandleInbound(context.Background(), h.agent, env); err != nil {
+		t.Fatalf("HandleInbound() error: %v", err)
+	}
+	if h.hasSession(t, thread) {
+		t.Error("session mapping still present after /new in a group")
+	}
+	if len(h.turn.prompts) != 0 {
+		t.Errorf("prompts = %v, want none for /new", h.turn.prompts)
+	}
+	if len(h.outbound.events) != 1 || h.outbound.events[0].Content.Text != NewSessionReply {
+		t.Errorf("outbound = %+v, want the /new confirmation", h.outbound.events)
+	}
+}
+
 // TestRouterAdmittedTurnErrorLeavesReplyIdentityFree covers an admitted turn
 // without a bookkeeping row: the callback proves OpenCode accepted the input,
 // so the error must not consume the reply identity.
@@ -2054,9 +2179,9 @@ func TestParseCommand(t *testing.T) {
 		{text: "hello", ok: false},
 	}
 	for _, tt := range tests {
-		name, mention, ok := parseCommand(tt.text)
+		name, mention, ok := ParseCommand(tt.text)
 		if name != tt.name || mention != tt.mention || ok != tt.ok {
-			t.Errorf("parseCommand(%q) = %q, %q, %v; want %q, %q, %v",
+			t.Errorf("ParseCommand(%q) = %q, %q, %v; want %q, %q, %v",
 				tt.text, name, mention, ok, tt.name, tt.mention, tt.ok)
 		}
 	}

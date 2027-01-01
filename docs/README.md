@@ -75,6 +75,7 @@ another agent (extract + index, and/or replay its sessions).
 | --- | ---- | -------- | ------- | --- |
 | `communication.channels` | string[] | `telegram` | Enabled channels. | [`telegram.md`](communication/telegram.md) |
 | `communication.telegram.allowed_users` | string[] | — | Allowed Telegram users (non-secret). | [`telegram.md`](communication/telegram.md) |
+| `communication.telegram.group_mode` | string | — | Group admission policy: `all` (default) or `mentions` (only messages addressed to the bot). | [`telegram.md`](communication/telegram.md) |
 | `communication.board` | `{mode}` \| null | — | Internal board awareness: `{"mode":"skill"\|"disable"}`. Default `disable`. | [`board.md`](communication/board.md) |
 
 ### Schedule / heartbeat — [`orchestrator/README.md`](orchestrator/README.md)
@@ -126,6 +127,7 @@ does not own:
 | `engine.agent` | `build`, `plan`, or a defined agent id | `opencode.jsonc` `"default_agent"` (no prompts are invented) |
 | `communication.channels` | JSON array (v0: `telegram` only; `[]` disables) | `comm_tg_settings.channels` |
 | `communication.telegram.allowed_users` | JSON array or comma-separated | normalized to a deduped JSON array |
+| `communication.telegram.group_mode` | `all` or `mentions` | `comm_tg_settings.telegram.group_mode`; default `all` |
 | `communication.board` | `{"mode":"skill"\|"disable"}` or `null` | `orch_settings` + board skill/AGENTS/CONFIG artifacts |
 | `schedule.timezone` | IANA name | `orch_settings` + re-times the dream/heartbeat jobs and their `next_run_at` |
 | `schedule.heartbeat_minutes` | int | `0` removes the `heartbeat` job; `>0` upserts `@every <n>m` with `{"interval":n}` |
