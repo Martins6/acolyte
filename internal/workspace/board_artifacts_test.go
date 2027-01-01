@@ -457,6 +457,39 @@ func TestApplyArtifactChangesDeleteRefusesChangedSource(t *testing.T) {
 	}
 }
 
+func TestApplyArtifactChangesDeleteRefusesChangedArchive(t *testing.T) {
+	ws := t.TempDir()
+	writeArtifact(t, filepath.Join(ws, legacyHeartbeatPath), "# notes\n")
+	writeArtifact(t, filepath.Join(ws, legacyHeartbeatArchivePath), "# notes\n")
+	changes, err := PlanBoardArtifacts(ws, false)
+	if err != nil {
+		t.Fatalf("PlanBoardArtifacts() error: %v", err)
+	}
+	var legacyDelete *ArtifactChange
+	for i := range changes {
+		if changes[i].Path == legacyHeartbeatPath && changes[i].Delete {
+			legacyDelete = &changes[i]
+		}
+	}
+	if legacyDelete == nil {
+		t.Fatalf("changes = %+v, want a legacy HEARTBEAT.md delete", changes)
+	}
+	if legacyDelete.VerifyPath != legacyHeartbeatArchivePath {
+		t.Fatalf("delete verify path = %q, want %q", legacyDelete.VerifyPath, legacyHeartbeatArchivePath)
+	}
+
+	// The archive changes after planning: the legacy file must not be deleted.
+	writeArtifact(t, filepath.Join(ws, legacyHeartbeatArchivePath), "# edited archive\n")
+	err = ApplyArtifactChanges(ws, changes)
+	if err == nil || !strings.Contains(err.Error(), "changed since planning") {
+		t.Fatalf("ApplyArtifactChanges() error = %v, want changed-since-planning", err)
+	}
+	raw, readErr := os.ReadFile(filepath.Join(ws, legacyHeartbeatPath))
+	if readErr != nil || string(raw) != "# notes\n" {
+		t.Errorf("legacy HEARTBEAT.md = %q, %v; want untouched", raw, readErr)
+	}
+}
+
 func TestApplyArtifactChangesDeleteRefusesChangedEmptySource(t *testing.T) {
 	ws := t.TempDir()
 	path := filepath.Join(ws, legacyHeartbeatPath)

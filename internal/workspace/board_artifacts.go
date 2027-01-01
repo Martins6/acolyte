@@ -209,6 +209,10 @@ type ArtifactChange struct {
 	After  string `json:"after,omitempty"`
 	Delete bool   `json:"delete,omitempty"`
 	Action string `json:"action"` // create | update | delete
+	// VerifyPath and VerifyContent, when set on a delete, require that file to
+	// still match the planned content before the deletion runs.
+	VerifyPath    string `json:"-"`
+	VerifyContent string `json:"-"`
 }
 
 // PlanBoardArtifacts plans the opt-in board files. It returns only real
@@ -276,7 +280,8 @@ func planLegacyHeartbeat(workspace string) ([]ArtifactChange, error) {
 		}
 	}
 	var changes []ArtifactChange
-	if strings.TrimSpace(content) != "" {
+	preserve := strings.TrimSpace(content) != ""
+	if preserve {
 		archived, archiveExists, err := readArtifact(workspace, legacyHeartbeatArchivePath)
 		if err != nil {
 			return nil, err
@@ -290,9 +295,16 @@ func planLegacyHeartbeat(workspace string) ([]ArtifactChange, error) {
 			return nil, fmt.Errorf("workspace: %s already exists; refusing to overwrite it with %s", legacyHeartbeatArchivePath, legacyHeartbeatPath)
 		}
 	}
-	changes = append(changes, ArtifactChange{
+	del := ArtifactChange{
 		Path: legacyHeartbeatPath, Before: before, Delete: true, Action: "delete",
-	})
+	}
+	if preserve {
+		// The legacy file may only be dropped when the archive still holds the
+		// planned notes; an archive edited after planning blocks the delete.
+		del.VerifyPath = legacyHeartbeatArchivePath
+		del.VerifyContent = content
+	}
+	changes = append(changes, del)
 	return changes, nil
 }
 
@@ -496,6 +508,15 @@ func ApplyArtifactChanges(workspacePath string, changes []ArtifactChange) error 
 
 func applyArtifactChange(workspacePath string, change ArtifactChange) error {
 	if change.Delete {
+		if change.VerifyPath != "" {
+			current, exists, err := readArtifact(workspacePath, change.VerifyPath)
+			if err != nil {
+				return err
+			}
+			if !exists || current != change.VerifyContent {
+				return fmt.Errorf("workspace: %s changed since planning; refusing to delete %s", change.VerifyPath, change.Path)
+			}
+		}
 		return deleteArtifactNoFollow(workspacePath, change.Path, change.Before)
 	}
 	if change.Action == "create" {
@@ -645,8 +666,16 @@ func deleteArtifactNoFollow(workspace, relative, expected string) error {
 		return fmt.Errorf("workspace: stage %s for delete: %w", relative, err)
 	}
 	restore := func() error {
-		if err := unix.Renameat(dirfd, tmp, dirfd, base); err != nil {
+		// Restore without replacing: if something new now occupies the
+		// original path, keep the staged copy and report the conflict.
+		if err := unix.Linkat(dirfd, tmp, dirfd, base, 0); err != nil {
+			if errors.Is(err, unix.EEXIST) {
+				return fmt.Errorf("workspace: restore %s after refused delete: destination exists; staged copy left at %s", relative, tmp)
+			}
 			return fmt.Errorf("workspace: restore %s after refused delete: %w", relative, err)
+		}
+		if err := unix.Unlinkat(dirfd, tmp, 0); err != nil {
+			return fmt.Errorf("workspace: restore %s: remove staged copy %s: %w", relative, tmp, err)
 		}
 		return nil
 	}
