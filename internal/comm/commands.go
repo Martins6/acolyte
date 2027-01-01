@@ -15,10 +15,10 @@ const (
 	botUsernameMeta = "telegram_bot_username"
 )
 
-// parseCommand returns the normalized command and its explicit @mention (if
+// ParseCommand returns the normalized command and its explicit @mention (if
 // any) when text is a slash command. It accepts "/new", "/new@botname" and
 // "/new with args". An empty @mention is not a valid command.
-func parseCommand(text string) (name, mention string, ok bool) {
+func ParseCommand(text string) (name, mention string, ok bool) {
 	text = strings.TrimSpace(text)
 	if !strings.HasPrefix(text, "/") {
 		return "", "", false
