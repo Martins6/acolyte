@@ -201,6 +201,28 @@ func TestHandleUpdateGroupReplyToBotAdmittedInMentionsMode(t *testing.T) {
 	}
 }
 
+func TestHandleUpdateMentionsModeWithoutIdentityFailsOpen(t *testing.T) {
+	adapter, _, st, _ := newTestAdapter(t, "@alice")
+	// The bot identity is unresolved (no username, no bot id).
+	if err := st.CommTG().SetSetting(groupModeSetting, groupModeMentions); err != nil {
+		t.Fatalf("SetSetting() error: %v", err)
+	}
+	captured := 0
+	adapter.sink = func(context.Context, envelope.Envelope) error { captured++; return nil }
+
+	update := &models.Update{ID: 204, Message: &models.Message{
+		ID:   24,
+		From: &models.User{ID: 42, Username: "alice"},
+		Chat: models.Chat{ID: -100123, Type: models.ChatTypeSupergroup},
+		Text: "just chatting",
+	}}
+	adapter.handleUpdate(context.Background(), nil, update)
+
+	if captured != 1 {
+		t.Errorf("captured = %d, want 1: an unresolved bot identity must not drop group messages", captured)
+	}
+}
+
 func TestHandleUpdateGroupIgnoresUnknownUser(t *testing.T) {
 	adapter, api, st, _ := newTestAdapter(t, "@alice")
 	called := false

@@ -38,7 +38,13 @@ func (a *Adapter) groupMode() string {
 // admitsGroupMessage reports whether a message in a non-private chat should be
 // admitted under the group admission policy.
 func (a *Adapter) admitsGroupMessage(msg *models.Message) bool {
-	if a.groupMode() == groupModeAll {
+	if a.groupMode() != groupModeMentions {
+		return true
+	}
+	if a.username == "" {
+		// Start refuses mentions mode without the bot identity, but the setting
+		// can flip at runtime. An unknown identity cannot recognize mentions,
+		// so admit instead of silently dropping addressed messages.
 		return true
 	}
 	return a.addressedToBot(msg)

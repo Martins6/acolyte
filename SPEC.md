@@ -994,7 +994,9 @@ notify-user`** = user-only, never agent, never session (v0 `notify`) (§10.4).
     chats stay unlabelled. `communication.telegram.group_mode` selects group admission: `all`
     (default) admits every allowed group message; `mentions` admits only messages addressed to the
     bot (an `@username` mention, a reply to one of its messages, or a command aimed at it). Ignored
-    group messages leave no inbound row, 👀 reaction, typing action, or turn. Unauthorized senders
+    group messages leave no inbound row, 👀 reaction, typing action, or turn. Mentions mode needs
+    the bot's own identity (resolved on start): the adapter refuses to start while the identity is
+    unresolved, and admits rather than drops if the mode flips at runtime. Unauthorized senders
     are refused only in private chats; group messages from them are ignored.
 
 **[OPEN] forks:**

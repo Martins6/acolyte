@@ -62,6 +62,10 @@ messages — which already amounts to `mentions` admission below.
   bot in the message text or caption, a reply to one of the bot's own messages, or a slash command
   aimed at it (`/cmd` or `/cmd@<botname>`). A command naming another bot is not addressed to this
   one. Ignored messages leave no inbound row, no 👀 reaction, no typing action, and no turn.
+  Mentions mode needs the bot's own username, resolved on start: if that lookup fails the adapter
+  refuses to start while the mode is `mentions` (the daemon retries on its refresh) instead of
+  dropping addressed messages. If the mode is switched to `mentions` while the identity is
+  unresolved, group messages are admitted rather than dropped.
 
 In a group or supergroup the router prefixes the prompt with the sender — `@username: <text>` when
 the username is known, otherwise `user <id>: <text>` — so the agent can tell participants apart in
@@ -130,7 +134,7 @@ photo whose caption is the final reply. See [#113](https://github.com/Martins6/a
 | `comm_tg_inbox` | unique tg_update_id, chat_id, envelope_id, media_path, pending replay payload/reply, processed_at, attempts, OpenCode session/message IDs |
 | `comm_tg_outbox` | envelope_id, chat_id, text/caption (pending only), media_path, reply_to, chunk progress, attempts, delivery, tg_message_id, source message |
 | `comm_tg_media` | tg_file_id, file_path, type, chat_id, saved_at |
-| `comm_tg_settings` | non-secret channel settings (`channels`, `telegram.allowed_users`, `telegram.still_processing_after`) |
+| `comm_tg_settings` | non-secret channel settings (`channels`, `telegram.allowed_users`, `telegram.still_processing_after`, `telegram.group_mode`) |
 
 ## Testing
 
