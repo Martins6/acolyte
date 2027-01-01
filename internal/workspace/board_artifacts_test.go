@@ -327,6 +327,56 @@ func TestPlanBoardArtifactsRemovesLegacyHeartbeatBlock(t *testing.T) {
 	}
 }
 
+func TestPlanBoardArtifactsRemovesLegacyBoardReplyTool(t *testing.T) {
+	ws := t.TempDir()
+	path := filepath.Join(ws, legacyBoardReplyToolPath)
+	writeArtifact(t, path, legacyBoardReplyToolContent)
+
+	changes, err := PlanBoardArtifacts(ws, true)
+	if err != nil {
+		t.Fatalf("PlanBoardArtifacts() error: %v", err)
+	}
+	var tool *ArtifactChange
+	for i := range changes {
+		if changes[i].Path == legacyBoardReplyToolPath {
+			tool = &changes[i]
+		}
+	}
+	if tool == nil || !tool.Delete {
+		t.Fatalf("legacy tool change = %+v, want a delete", tool)
+	}
+	if err := ApplyArtifactChanges(ws, changes); err != nil {
+		t.Fatalf("ApplyArtifactChanges() error: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("legacy board_reply tool still exists: %v", err)
+	}
+}
+
+func TestPlanBoardArtifactsPreservesModifiedLegacyBoardReplyTool(t *testing.T) {
+	ws := t.TempDir()
+	path := filepath.Join(ws, legacyBoardReplyToolPath)
+	modified := legacyBoardReplyToolContent + "\n// local edit\n"
+	writeArtifact(t, path, modified)
+
+	changes, err := PlanBoardArtifacts(ws, false)
+	if err != nil {
+		t.Fatalf("PlanBoardArtifacts(disable) error: %v", err)
+	}
+	for _, change := range changes {
+		if change.Path == legacyBoardReplyToolPath {
+			t.Fatalf("unexpected change for modified legacy tool: %+v", change)
+		}
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read legacy tool: %v", err)
+	}
+	if string(got) != modified {
+		t.Errorf("modified legacy tool changed: %q", got)
+	}
+}
+
 func TestBoardReadToolStopsFlagParsing(t *testing.T) {
 	if !strings.Contains(agentBoardReadTool, `"--", post`) {
 		t.Error("board_read does not terminate flags before the post id")
