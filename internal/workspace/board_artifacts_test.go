@@ -27,8 +27,8 @@ func TestPlanBoardArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanBoardArtifacts() error: %v", err)
 	}
-	if len(changes) != 3 {
-		t.Fatalf("changes = %+v, want 3", changes)
+	if len(changes) != 5 {
+		t.Fatalf("changes = %+v, want 5 (skill, AGENTS, CONFIG, heartbeat archive create + delete)", changes)
 	}
 	if err := ApplyArtifactChanges(ws, changes); err != nil {
 		t.Fatalf("ApplyArtifactChanges() error: %v", err)
@@ -54,9 +54,12 @@ func TestPlanBoardArtifacts(t *testing.T) {
 	if !strings.Contains(string(config), "acolyte:board") || !strings.Contains(string(config), "existing") {
 		t.Errorf("CONFIG.md = %q", config)
 	}
-	heartbeat, _ := os.ReadFile(filepath.Join(ws, ".acolyte", "HEARTBEAT.md"))
-	if strings.Contains(string(heartbeat), "acolyte:board") {
-		t.Errorf("heartbeat marker added without opt-in: %q", heartbeat)
+	if _, err := os.Stat(filepath.Join(ws, ".acolyte", "HEARTBEAT.md")); !os.IsNotExist(err) {
+		t.Errorf("legacy HEARTBEAT.md still in place: %v", err)
+	}
+	heartbeat, err := os.ReadFile(filepath.Join(ws, ".acolyte", "archive", "HEARTBEAT.md"))
+	if err != nil || !strings.Contains(string(heartbeat), "existing") || strings.Contains(string(heartbeat), "acolyte:board") {
+		t.Errorf("archived HEARTBEAT.md = %q, %v; want preserved legacy notes", heartbeat, err)
 	}
 
 	changes, err = PlanBoardArtifacts(ws, true)
@@ -80,9 +83,9 @@ func TestPlanBoardArtifacts(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(ws, BoardSkillPath)); !os.IsNotExist(err) {
 		t.Errorf("skill still exists: %v", err)
 	}
-	heartbeat, _ = os.ReadFile(filepath.Join(ws, ".acolyte", "HEARTBEAT.md"))
+	heartbeat, _ = os.ReadFile(filepath.Join(ws, ".acolyte", "archive", "HEARTBEAT.md"))
 	if strings.Contains(string(heartbeat), "acolyte:board") || !strings.Contains(string(heartbeat), "existing") {
-		t.Errorf("HEARTBEAT.md changed: %q", heartbeat)
+		t.Errorf("archived HEARTBEAT.md changed: %q", heartbeat)
 	}
 	for _, relative := range []string{"AGENTS.md", ".acolyte/CONFIG.md"} {
 		raw, err := os.ReadFile(filepath.Join(ws, relative))
@@ -283,7 +286,7 @@ func TestPlanBoardArtifactsDisablesLegacyManagedSkill(t *testing.T) {
 	}
 }
 
-func TestPlanBoardArtifactsRemovesLegacyHeartbeatBlock(t *testing.T) {
+func TestPlanBoardArtifactsArchivesLegacyHeartbeat(t *testing.T) {
 	legacyBlock := strings.Join([]string{
 		boardMarkerStart,
 		"## Board inbox",
@@ -299,31 +302,60 @@ func TestPlanBoardArtifactsRemovesLegacyHeartbeatBlock(t *testing.T) {
 		if err != nil {
 			t.Fatalf("PlanBoardArtifacts(%v) error: %v", enabled, err)
 		}
-		var heartbeat *ArtifactChange
+		var archived, deleted *ArtifactChange
 		for i := range changes {
-			if changes[i].Path == ".acolyte/HEARTBEAT.md" {
-				heartbeat = &changes[i]
+			switch changes[i].Path {
+			case legacyHeartbeatArchivePath:
+				archived = &changes[i]
+			case legacyHeartbeatPath:
+				deleted = &changes[i]
 			}
 		}
-		if heartbeat == nil || heartbeat.Action != "update" {
-			t.Fatalf("PlanBoardArtifacts(%v) heartbeat change = %+v, want an update", enabled, heartbeat)
+		if archived == nil || archived.Action != "create" {
+			t.Fatalf("PlanBoardArtifacts(%v) archive change = %+v, want a create", enabled, archived)
+		}
+		if deleted == nil || !deleted.Delete {
+			t.Fatalf("PlanBoardArtifacts(%v) heartbeat change = %+v, want a delete", enabled, deleted)
 		}
 		if err := ApplyArtifactChanges(ws, changes); err != nil {
 			t.Fatalf("ApplyArtifactChanges() error: %v", err)
 		}
-		raw, err := os.ReadFile(filepath.Join(ws, ".acolyte", "HEARTBEAT.md"))
+		if _, err := os.Stat(filepath.Join(ws, legacyHeartbeatPath)); !os.IsNotExist(err) {
+			t.Errorf("legacy HEARTBEAT.md still exists: %v", err)
+		}
+		raw, err := os.ReadFile(filepath.Join(ws, legacyHeartbeatArchivePath))
 		if err != nil {
-			t.Fatalf("read HEARTBEAT.md: %v", err)
+			t.Fatalf("read archived HEARTBEAT.md: %v", err)
 		}
 		got := string(raw)
 		if strings.Contains(got, "acolyte:board") || strings.Contains(got, "Board inbox") {
-			t.Errorf("HEARTBEAT.md still contains legacy board block: %q", got)
+			t.Errorf("archived HEARTBEAT.md still contains legacy board block: %q", got)
 		}
 		for _, keep := range []string{"keep me", "trailing"} {
 			if !strings.Contains(got, keep) {
-				t.Errorf("HEARTBEAT.md lost user content %q: %q", keep, got)
+				t.Errorf("archived HEARTBEAT.md lost user content %q: %q", keep, got)
 			}
 		}
+		changes, err = PlanBoardArtifacts(ws, enabled)
+		if err != nil {
+			t.Fatalf("PlanBoardArtifacts(%v) after archive error: %v", enabled, err)
+		}
+		if len(changes) != 0 {
+			t.Errorf("PlanBoardArtifacts(%v) after archive changes = %+v, want none", enabled, changes)
+		}
+	}
+}
+
+func TestPlanBoardArtifactsRefusesConflictingHeartbeatArchive(t *testing.T) {
+	ws := t.TempDir()
+	writeArtifact(t, filepath.Join(ws, legacyHeartbeatPath), "# old notes\n")
+	writeArtifact(t, filepath.Join(ws, legacyHeartbeatArchivePath), "# different notes\n")
+	if _, err := PlanBoardArtifacts(ws, true); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("PlanBoardArtifacts() error = %v, want archive conflict", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(ws, legacyHeartbeatPath))
+	if err != nil || string(raw) != "# old notes\n" {
+		t.Errorf("legacy HEARTBEAT.md = %q, %v; want untouched on conflict", raw, err)
 	}
 }
 

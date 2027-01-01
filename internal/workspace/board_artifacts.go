@@ -22,6 +22,9 @@ const (
 	boardSkillMarker = "<!-- acolyte:managed:board-skill -->"
 
 	legacyBoardReplyToolPath = ".opencode/tools/board_reply.ts"
+
+	legacyHeartbeatPath        = ".acolyte/HEARTBEAT.md"
+	legacyHeartbeatArchivePath = ".acolyte/archive/HEARTBEAT.md"
 )
 
 // legacyBoardReplyToolContent is the exact board_reply tool earlier releases
@@ -235,9 +238,6 @@ func PlanBoardArtifacts(workspace string, enabled bool) ([]ArtifactChange, error
 	}{
 		{"AGENTS.md", boardAgentsBlock, enabled},
 		{".acolyte/CONFIG.md", boardConfigBlock, enabled},
-		// The legacy board heartbeat block is removed on every plan so
-		// upgrades clean it up while preserving surrounding user content.
-		{".acolyte/HEARTBEAT.md", "", false},
 	} {
 		change, err := planMarker(workspace, item.path, item.block, item.on)
 		if err != nil {
@@ -247,6 +247,51 @@ func PlanBoardArtifacts(workspace string, enabled bool) ([]ArtifactChange, error
 			changes = append(changes, change)
 		}
 	}
+
+	heartbeat, err := planLegacyHeartbeat(workspace)
+	if err != nil {
+		return nil, err
+	}
+	changes = append(changes, heartbeat...)
+	return changes, nil
+}
+
+// planLegacyHeartbeat moves a legacy .acolyte/HEARTBEAT.md into
+// .acolyte/archive/HEARTBEAT.md on every plan. The legacy board block is
+// stripped from the preserved copy, and moving the file out of .acolyte/
+// keeps it out of the `.acolyte/*.md` OpenCode instruction glob so old
+// heartbeat notes never load into ordinary turns. An existing archive with
+// different content is never overwritten.
+func planLegacyHeartbeat(workspace string) ([]ArtifactChange, error) {
+	before, exists, err := readArtifact(workspace, legacyHeartbeatPath)
+	if err != nil || !exists {
+		return nil, err
+	}
+	content := before
+	if strings.Contains(before, boardMarkerStart) || strings.Contains(before, boardMarkerEnd) {
+		content, err = removeMarkerBlock(before)
+		if err != nil {
+			return nil, fmt.Errorf("workspace: %s: %w", legacyHeartbeatPath, err)
+		}
+	}
+	var changes []ArtifactChange
+	if strings.TrimSpace(content) != "" {
+		archived, archiveExists, err := readArtifact(workspace, legacyHeartbeatArchivePath)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case !archiveExists:
+			changes = append(changes, ArtifactChange{
+				Path: legacyHeartbeatArchivePath, After: content, Action: "create",
+			})
+		case archived != content:
+			return nil, fmt.Errorf("workspace: %s already exists; refusing to overwrite it with %s", legacyHeartbeatArchivePath, legacyHeartbeatPath)
+		}
+	}
+	changes = append(changes, ArtifactChange{
+		Path: legacyHeartbeatPath, Before: before, Delete: true, Action: "delete",
+	})
 	return changes, nil
 }
 
