@@ -634,32 +634,45 @@ func deleteArtifactNoFollow(workspace, relative, expected string) error {
 		dirfd = next
 	}
 	base := parts[len(parts)-1]
-	fd, err := unix.Openat(dirfd, base, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if errors.Is(err, unix.ENOENT) {
+	// Move the entry aside atomically first so the content check and the
+	// removal act on the same inode; anything created at the original path
+	// afterwards is never touched.
+	tmp := fmt.Sprintf(".acolyte-del-%d-%d", os.Getpid(), time.Now().UnixNano())
+	if err := unix.Renameat(dirfd, base, dirfd, tmp); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return fmt.Errorf("workspace: stage %s for delete: %w", relative, err)
+	}
+	restore := func() error {
+		if err := unix.Renameat(dirfd, tmp, dirfd, base); err != nil {
+			return fmt.Errorf("workspace: restore %s after refused delete: %w", relative, err)
+		}
 		return nil
 	}
+	fd, err := unix.Openat(dirfd, tmp, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return fmt.Errorf("workspace: inspect %s before delete: %w", relative, err)
+		return errors.Join(fmt.Errorf("workspace: inspect %s before delete: %w", relative, err), restore())
 	}
 	var info unix.Stat_t
 	if statErr := unix.Fstat(fd, &info); statErr != nil || info.Mode&unix.S_IFMT != unix.S_IFREG {
 		unix.Close(fd)
-		return fmt.Errorf("workspace: %s is not a regular file; refusing to delete", relative)
+		return errors.Join(fmt.Errorf("workspace: %s is not a regular file; refusing to delete", relative), restore())
 	}
 	file := os.NewFile(uintptr(fd), relative)
 	raw, readErr := io.ReadAll(file)
 	closeErr := file.Close()
 	if readErr != nil {
-		return fmt.Errorf("workspace: read %s before delete: %w", relative, readErr)
+		return errors.Join(fmt.Errorf("workspace: read %s before delete: %w", relative, readErr), restore())
 	}
 	if closeErr != nil {
-		return fmt.Errorf("workspace: close %s before delete: %w", relative, closeErr)
+		return errors.Join(fmt.Errorf("workspace: close %s before delete: %w", relative, closeErr), restore())
 	}
 	if string(raw) != expected {
-		return fmt.Errorf("workspace: %s changed since planning; refusing to delete", relative)
+		return errors.Join(fmt.Errorf("workspace: %s changed since planning; refusing to delete", relative), restore())
 	}
-	if err := unix.Unlinkat(dirfd, base, 0); err != nil && !errors.Is(err, unix.ENOENT) {
-		return fmt.Errorf("workspace: delete %s: %w", relative, err)
+	if err := unix.Unlinkat(dirfd, tmp, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+		return errors.Join(fmt.Errorf("workspace: delete %s: %w", relative, err), restore())
 	}
 	return nil
 }
