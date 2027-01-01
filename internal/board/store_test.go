@@ -26,9 +26,8 @@ func TestOpenCreatesSchema(t *testing.T) {
 		"brd_reads",
 		"brd_subscriptions",
 		"brd_mutes",
-		"brd_automations",
 		"brd_inbox",
-		"brd_alerts",
+		"brd_session_bindings",
 	}
 	for _, table := range tables {
 		var name string
@@ -43,6 +42,17 @@ func TestOpenCreatesSchema(t *testing.T) {
 			t.Errorf("look up table %s: %v", table, err)
 		}
 	}
+	for _, table := range []string{"brd_automations", "brd_alerts"} {
+		var name string
+		err := st.DB().QueryRow(
+			`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table,
+		).Scan(&name)
+		if err == nil {
+			t.Errorf("legacy automation table %s still exists", table)
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			t.Errorf("look up table %s: %v", table, err)
+		}
+	}
 
 	var version int
 	if err := st.DB().QueryRow(
@@ -50,8 +60,8 @@ func TestOpenCreatesSchema(t *testing.T) {
 	).Scan(&version); err != nil {
 		t.Fatalf("read schema version: %v", err)
 	}
-	if version != 2 {
-		t.Errorf("schema version = %d, want 2", version)
+	if version != 3 {
+		t.Errorf("schema version = %d, want 3", version)
 	}
 
 	var journal string
@@ -85,8 +95,65 @@ func TestOpenIsIdempotent(t *testing.T) {
 	).Scan(&version); err != nil {
 		t.Fatalf("read schema version: %v", err)
 	}
-	if version != 2 {
-		t.Errorf("schema version = %d, want 2", version)
+	if version != 3 {
+		t.Errorf("schema version = %d, want 3", version)
+	}
+}
+
+func TestMigrateV3DropsAutomationState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "board.sqlite.db")
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatalf("sql.Open() error: %v", err)
+	}
+	if _, err := db.Exec(`CREATE TABLE schema_meta (
+		module TEXT PRIMARY KEY, version INTEGER NOT NULL)`); err != nil {
+		t.Fatalf("create schema_meta: %v", err)
+	}
+	if _, err := db.Exec(schemaV1); err != nil {
+		t.Fatalf("apply v1: %v", err)
+	}
+	if _, err := db.Exec(schemaV2); err != nil {
+		t.Fatalf("apply v2: %v", err)
+	}
+	now := "2026-01-01T00:00:00Z"
+	if _, err := db.Exec(
+		`INSERT INTO brd_inbox (agent_id, entry_id, post_id, created_at, mode, aware) VALUES
+		 ('scribe', 'ent_auto', 'brd_x', ?, 'automated', 0),
+		 ('scribe', 'ent_manual', 'brd_x', ?, 'manual', 1)`, now, now,
+	); err != nil {
+		t.Fatalf("seed inbox: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO schema_meta (module, version) VALUES ('brd', 2)`); err != nil {
+		t.Fatalf("record v2: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close v2: %v", err)
+	}
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open(v2) error: %v", err)
+	}
+	defer st.Close()
+	var automationRows, alertTables, automatedRows, manualRows int
+	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'brd_automations'`).Scan(&automationRows); err != nil {
+		t.Fatalf("check brd_automations: %v", err)
+	}
+	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'brd_alerts'`).Scan(&alertTables); err != nil {
+		t.Fatalf("check brd_alerts: %v", err)
+	}
+	if automationRows != 0 || alertTables != 0 {
+		t.Errorf("automation tables remain: automations=%d alerts=%d", automationRows, alertTables)
+	}
+	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM brd_inbox WHERE mode = 'automated'`).Scan(&automatedRows); err != nil {
+		t.Fatalf("count automated inbox: %v", err)
+	}
+	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM brd_inbox WHERE mode = 'manual'`).Scan(&manualRows); err != nil {
+		t.Fatalf("count manual inbox: %v", err)
+	}
+	if automatedRows != 0 || manualRows != 1 {
+		t.Errorf("inbox rows after migration: automated=%d manual=%d, want 0/1", automatedRows, manualRows)
 	}
 }
 
@@ -194,7 +261,7 @@ func TestOpenRejectsNewerSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open() error: %v", err)
 	}
-	if _, err := st.DB().Exec(`UPDATE schema_meta SET version = 3 WHERE module = 'brd'`); err != nil {
+	if _, err := st.DB().Exec(`UPDATE schema_meta SET version = 4 WHERE module = 'brd'`); err != nil {
 		t.Fatalf("bump schema version: %v", err)
 	}
 	if err := st.Close(); err != nil {

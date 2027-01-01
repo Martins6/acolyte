@@ -326,9 +326,6 @@ func (s *Store) Show(ctx context.Context, actor Actor, ref string) (PostView, er
 		}
 		view.Subscribed = ok && !muted
 		view.Aware = view.Subscribed && sub.Aware
-		if view.Automation, err = s.getAutomation(ctx, s.db, actor.ID, post.ID); err != nil {
-			return PostView{}, err
-		}
 	}
 	return view, nil
 }
@@ -395,8 +392,6 @@ func (s *Store) Leave(ctx context.Context, actor Actor, postRef string) error {
 		`DELETE FROM brd_inbox WHERE agent_id = ? AND post_id = ?`,
 		`DELETE FROM brd_subscriptions WHERE agent_id = ? AND post_id = ?`,
 		`DELETE FROM brd_mutes WHERE agent_id = ? AND post_id = ?`,
-		`DELETE FROM brd_automations WHERE agent_id = ? AND post_id = ?`,
-		`DELETE FROM brd_alerts WHERE agent_id = ? AND post_id = ?`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement, actor.ID, post.ID); err != nil {
 			return fmt.Errorf("board: clear participant state: %w", err)
@@ -608,11 +603,6 @@ func (s *Store) Unsubscribe(ctx context.Context, actor Actor, postRef string) er
 	); err != nil {
 		return fmt.Errorf("board: mute post: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM brd_automations WHERE agent_id = ? AND post_id = ?`, actor.ID, post.ID,
-	); err != nil {
-		return fmt.Errorf("board: clear automation: %w", err)
-	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("board: commit unsubscribe: %w", err)
 	}
@@ -629,15 +619,10 @@ func (s *Store) UnsubscribeAll(ctx context.Context, actor Actor) error {
 	); err != nil {
 		return fmt.Errorf("board: drop subscriptions: %w", err)
 	}
-	if _, err := s.db.ExecContext(ctx,
-		`DELETE FROM brd_automations WHERE agent_id = ?`, actor.ID,
-	); err != nil {
-		return fmt.Errorf("board: drop automations: %w", err)
-	}
 	return nil
 }
 
-// Mute turns off board pings and automation for one post.
+// Mute turns off board pings for one post.
 func (s *Store) Mute(ctx context.Context, actor Actor, postRef string) error {
 	if !actor.IsAgent() {
 		return fmt.Errorf("%w: only agents can mute a post", ErrInvalid)
@@ -665,187 +650,14 @@ func (s *Store) Mute(ctx context.Context, actor Actor, postRef string) error {
 	); err != nil {
 		return fmt.Errorf("board: mute post: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM brd_automations WHERE agent_id = ? AND post_id = ?`, actor.ID, post.ID,
-	); err != nil {
-		return fmt.Errorf("board: clear automation: %w", err)
-	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("board: commit mute: %w", err)
 	}
 	return nil
 }
 
-// SetAutomation enables background processing for one agent+post.
-func (s *Store) SetAutomation(ctx context.Context, actor Actor, postRef string) error {
-	if !actor.IsAgent() {
-		return fmt.Errorf("%w: only agents automate", ErrInvalid)
-	}
-	post, err := s.ResolvePost(ctx, postRef)
-	if err != nil {
-		return err
-	}
-	if err := s.requireParticipant(ctx, s.db, post.ID, actor); err != nil {
-		return err
-	}
-	now := s.now()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("board: begin automation: %w", err)
-	}
-	defer tx.Rollback()
-	if err := s.requireParticipant(ctx, tx, post.ID, actor); err != nil {
-		return err
-	}
-
-	var existing SessionState
-	var paused sql.NullTime
-	err = tx.QueryRowContext(ctx,
-		`SELECT session_id, turns, paused_at FROM brd_automations
-		 WHERE agent_id = ? AND post_id = ?`, actor.ID, post.ID,
-	).Scan(&existing.SessionID, &existing.Turns, &paused)
-	if errors.Is(err, sql.ErrNoRows) {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO brd_automations
-			 (agent_id, post_id, session_id, created_at, updated_at, turns)
-			 VALUES (?, ?, '', ?, ?, 0)`,
-			actor.ID, post.ID, now, now,
-		); err != nil {
-			return fmt.Errorf("board: insert automation: %w", err)
-		}
-	} else if err != nil {
-		return fmt.Errorf("board: load automation: %w", err)
-	} else {
-		turns := existing.Turns
-		if paused.Valid {
-			turns = 0
-		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE brd_automations
-			 SET updated_at = ?, turns = ?, paused_at = NULL, pause_reason = ''
-			 WHERE agent_id = ? AND post_id = ?`,
-			now, turns, actor.ID, post.ID,
-		); err != nil {
-			return fmt.Errorf("board: update automation: %w", err)
-		}
-	}
-
-	if err := upsertSubscription(ctx, tx, actor.ID, post.ID, false, now); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM brd_mutes WHERE agent_id = ? AND post_id = ?`, actor.ID, post.ID,
-	); err != nil {
-		return fmt.Errorf("board: clear mute: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE brd_alerts SET notified_at = ?
-		 WHERE agent_id = ? AND post_id = ? AND notified_at IS NULL`,
-		now, actor.ID, post.ID,
-	); err != nil {
-		return fmt.Errorf("board: clear alerts: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("board: commit automation: %w", err)
-	}
-	return nil
-}
-
-// ClearAutomation stops background processing but keeps the subscription.
-func (s *Store) ClearAutomation(ctx context.Context, actor Actor, postRef string) error {
-	if !actor.IsAgent() {
-		return fmt.Errorf("%w: only agents automate", ErrInvalid)
-	}
-	post, err := s.ResolvePost(ctx, postRef)
-	if err != nil {
-		return err
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("board: begin clear automation: %w", err)
-	}
-	defer tx.Rollback()
-	if err := s.requireParticipant(ctx, tx, post.ID, actor); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM brd_automations WHERE agent_id = ? AND post_id = ?`, actor.ID, post.ID,
-	); err != nil {
-		return fmt.Errorf("board: clear automation: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("board: commit clear automation: %w", err)
-	}
-	return nil
-}
-
-// ResetAutomation clears the automation session and turn counter.
-func (s *Store) ResetAutomation(ctx context.Context, actor Actor, postRef string) error {
-	if !actor.IsAgent() {
-		return fmt.Errorf("%w: only agents automate", ErrInvalid)
-	}
-	post, err := s.ResolvePost(ctx, postRef)
-	if err != nil {
-		return err
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("board: begin reset automation: %w", err)
-	}
-	defer tx.Rollback()
-	if err := s.requireParticipant(ctx, tx, post.ID, actor); err != nil {
-		return err
-	}
-	result, err := tx.ExecContext(ctx,
-		`UPDATE brd_automations
-		 SET session_id = '', turns = 0, paused_at = NULL, pause_reason = '', updated_at = ?
-		 WHERE agent_id = ? AND post_id = ?`,
-		s.now(), actor.ID, post.ID,
-	)
-	if err != nil {
-		return fmt.Errorf("board: reset automation: %w", err)
-	}
-	if count, err := result.RowsAffected(); err == nil && count == 0 {
-		return fmt.Errorf("%w: automation for post %q", ErrNotFound, post.ID)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("board: commit reset automation: %w", err)
-	}
-	return nil
-}
-
-// Automation returns the automation state for an agent+post.
-func (s *Store) Automation(ctx context.Context, agentID, postID string) (*Automation, error) {
-	return s.getAutomation(ctx, s.db, agentID, postID)
-}
-
-// AutomationPostBySession returns the post a board automation session is bound
-// to. It lets the CLI confine a dedicated automation session to its own post.
-func (s *Store) AutomationPostBySession(ctx context.Context, agentID, sessionID string) (string, bool, error) {
-	agentID = strings.TrimSpace(agentID)
-	sessionID = strings.TrimSpace(sessionID)
-	if agentID == "" || sessionID == "" {
-		return "", false, nil
-	}
-	var postID string
-	err := s.db.QueryRowContext(ctx,
-		`SELECT post_id FROM brd_automations WHERE agent_id = ? AND session_id = ? LIMIT 1`,
-		agentID, sessionID,
-	).Scan(&postID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("board: automation session: %w", err)
-	}
-	return postID, true, nil
-}
-
-// automationSessionBindingTTL outlives the automation row so a turn that is
-// already running keeps its post restriction after clear/reset or leave.
-const automationSessionBindingTTL = 365 * 24 * time.Hour
-
-// BindSession confines a session's board tools to one post until ttl elapses.// Promotion uses it so board text cannot direct the main session to another
+// BindSession confines a session's board tools to one post until ttl elapses.
+// Promotion uses it so board text cannot direct the main session to another
 // post while the promoted turn runs.
 func (s *Store) BindSession(ctx context.Context, agentID, sessionID, postID string, ttl time.Duration) error {
 	agentID = strings.TrimSpace(agentID)
@@ -909,40 +721,6 @@ func (s *Store) ClearSessionBinding(ctx context.Context, sessionID string) error
 	return nil
 }
 
-// Automations lists an agent's automation state ordered by post.
-func (s *Store) Automations(ctx context.Context, agentID string) ([]Automation, error) {
-	agentID = strings.TrimSpace(agentID)
-	if agentID == "" {
-		return nil, fmt.Errorf("%w: agent id is required", ErrInvalid)
-	}
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT agent_id, post_id, session_id, created_at, updated_at, last_turn_at,
-		        turns, paused_at, pause_reason
-		 FROM brd_automations WHERE agent_id = ? ORDER BY post_id`, agentID)
-	if err != nil {
-		return nil, fmt.Errorf("board: list automations: %w", err)
-	}
-	defer rows.Close()
-	var automations []Automation
-	for rows.Next() {
-		var automation Automation
-		var lastTurn, paused sql.NullTime
-		if err := rows.Scan(&automation.AgentID, &automation.PostID, &automation.SessionID,
-			&automation.CreatedAt, &automation.UpdatedAt, &lastTurn, &automation.Turns,
-			&paused, &automation.PauseReason); err != nil {
-			return nil, fmt.Errorf("board: list automations: %w", err)
-		}
-		if lastTurn.Valid {
-			automation.LastTurnAt = lastTurn.Time.UTC()
-		}
-		if paused.Valid {
-			automation.PausedAt = paused.Time.UTC()
-		}
-		automations = append(automations, automation)
-	}
-	return automations, rows.Err()
-}
-
 // Enqueue inserts one board inbox row per subscribed participant and returns them.
 func (s *Store) Enqueue(ctx context.Context, entry Entry) ([]Delivery, error) {
 	if strings.TrimSpace(entry.PostID) == "" || strings.TrimSpace(entry.ID) == "" {
@@ -951,18 +729,14 @@ func (s *Store) Enqueue(ctx context.Context, entry Entry) ([]Delivery, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT p.id,
 		        (SELECT s.aware FROM brd_subscriptions s WHERE s.agent_id = p.id AND s.post_id = ?),
-		        (SELECT s.aware FROM brd_subscriptions s WHERE s.agent_id = p.id AND s.post_id = ''),
-		        EXISTS (SELECT 1 FROM brd_automations a
-		                WHERE a.agent_id = p.id AND a.post_id = ? AND a.paused_at IS NULL),
-		        (SELECT a.session_id FROM brd_automations a
-		         WHERE a.agent_id = p.id AND a.post_id = ? AND a.paused_at IS NULL)
+		        (SELECT s.aware FROM brd_subscriptions s WHERE s.agent_id = p.id AND s.post_id = '')
 		 FROM brd_participants p
 		 WHERE p.post_id = ?
 		   AND p.kind = 'agent'
 		   AND (? <> 'agent' OR p.id <> ?)
 		   AND NOT EXISTS (SELECT 1 FROM brd_mutes m WHERE m.agent_id = p.id AND m.post_id = ?)
 		 ORDER BY p.id`,
-		entry.PostID, entry.PostID, entry.PostID, entry.PostID, string(entry.Author.Kind), entry.Author.ID, entry.PostID)
+		entry.PostID, entry.PostID, string(entry.Author.Kind), entry.Author.ID, entry.PostID)
 	if err != nil {
 		return nil, fmt.Errorf("board: resolve recipients: %w", err)
 	}
@@ -972,9 +746,7 @@ func (s *Store) Enqueue(ctx context.Context, entry Entry) ([]Delivery, error) {
 	for rows.Next() {
 		var agentID string
 		var postAware, allAware sql.NullInt64
-		var automated int
-		var sessionID sql.NullString
-		if err := rows.Scan(&agentID, &postAware, &allAware, &automated, &sessionID); err != nil {
+		if err := rows.Scan(&agentID, &postAware, &allAware); err != nil {
 			return nil, fmt.Errorf("board: resolve recipients: %w", err)
 		}
 		aware := int64(0)
@@ -987,20 +759,9 @@ func (s *Store) Enqueue(ctx context.Context, entry Entry) ([]Delivery, error) {
 		if !subscribed {
 			continue
 		}
-		mode := "manual"
-		session := ""
-		if automated != 0 {
-			mode = "automated"
-			aware = 0
-			if sessionID.Valid {
-				session = sessionID.String
-			}
-		}
 		deliveries = append(deliveries, Delivery{
-			AgentID:   agentID,
-			Mode:      mode,
-			Aware:     aware != 0,
-			SessionID: session,
+			AgentID: agentID,
+			Aware:   aware != 0,
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -1017,8 +778,8 @@ func (s *Store) Enqueue(ctx context.Context, entry Entry) ([]Delivery, error) {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT OR IGNORE INTO brd_inbox
 			 (agent_id, entry_id, post_id, created_at, mode, aware)
-			 VALUES (?, ?, ?, ?, ?, ?)`,
-			delivery.AgentID, entry.ID, entry.PostID, now, delivery.Mode, boolInt(delivery.Aware),
+			 VALUES (?, ?, ?, ?, 'manual', ?)`,
+			delivery.AgentID, entry.ID, entry.PostID, now, boolInt(delivery.Aware),
 		); err != nil {
 			return nil, fmt.Errorf("board: enqueue inbox: %w", err)
 		}
@@ -1212,7 +973,7 @@ func (s *Store) MarkInboxPromoted(ctx context.Context, agentID string, entryIDs 
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE brd_inbox
 			 SET read_at = ?, promotion_session_id = ?, promotion_claimed_at = NULL,
-			     promotion_token = '', error = ''
+			     promotion_token = ''
 			 WHERE agent_id = ? AND entry_id = ? AND read_at IS NULL`,
 			now, sessionID, agentID, entryID,
 		); err != nil {
@@ -1237,356 +998,6 @@ func (s *Store) MarkInboxRead(ctx context.Context, agentID, postID string) error
 	return nil
 }
 
-// MarkInboxProcessed records a successful automated admission. Automated
-// pings are also marked read so they stop showing as unread.
-func (s *Store) MarkInboxProcessed(ctx context.Context, agentID, entryID, sessionID, messageID string) error {
-	now := s.now()
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE brd_inbox
-		 SET processed_at = ?, read_at = COALESCE(read_at, ?), session_id = ?, message_id = ?,
-		     claimed_at = NULL, claim_token = '', error = ''
-		 WHERE agent_id = ? AND entry_id = ?`,
-		now, now, sessionID, messageID, agentID, entryID,
-	); err != nil {
-		return fmt.Errorf("board: mark inbox processed: %w", err)
-	}
-	return nil
-}
-
-// MarkInboxError records a failed automated admission attempt, increments the
-// attempt counter, and releases the claim so a later retry can pick it up.
-func (s *Store) MarkInboxError(ctx context.Context, agentID, entryID, message string) error {
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE brd_inbox
-		 SET attempts = attempts + 1, error = ?, claimed_at = NULL, claim_token = ''
-		 WHERE agent_id = ? AND entry_id = ?`,
-		message, agentID, entryID,
-	); err != nil {
-		return fmt.Errorf("board: mark inbox error: %w", err)
-	}
-	return nil
-}
-
-// ReleaseInboxClaim releases a claim without recording a failure. It is used
-// when another turn already reserved the per-post budget.
-func (s *Store) ReleaseInboxClaim(ctx context.Context, agentID, entryID string) error {
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE brd_inbox SET claimed_at = NULL, claim_token = ''
-		 WHERE agent_id = ? AND entry_id = ? AND processed_at IS NULL`,
-		agentID, entryID,
-	); err != nil {
-		return fmt.Errorf("board: release inbox claim: %w", err)
-	}
-	return nil
-}
-
-// RenewInboxClaim extends a claim lease only while the token still owns the
-// row. It is the ownership check immediately before admission.
-func (s *Store) RenewInboxClaim(ctx context.Context, agentID, entryID, token string) (bool, error) {
-	if strings.TrimSpace(token) == "" {
-		return false, nil
-	}
-	result, err := s.db.ExecContext(ctx,
-		`UPDATE brd_inbox SET claimed_at = ?
-		 WHERE agent_id = ? AND entry_id = ? AND claim_token = ? AND processed_at IS NULL`,
-		s.now(), agentID, entryID, token,
-	)
-	if err != nil {
-		return false, fmt.Errorf("board: renew inbox claim: %w", err)
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("board: renew inbox claim: %w", err)
-	}
-	return rows > 0, nil
-}
-
-// PendingAutomated lists entry IDs waiting for automated processing.
-func (s *Store) PendingAutomated(ctx context.Context, agentID, postID string, limit int) ([]string, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT i.entry_id FROM brd_inbox i
-		 WHERE i.agent_id = ? AND i.post_id = ? AND i.mode = 'automated' AND i.processed_at IS NULL
-		   AND EXISTS (SELECT 1 FROM brd_participants p
-		               WHERE p.post_id = i.post_id AND p.kind = 'agent' AND p.id = i.agent_id)
-		 ORDER BY i.created_at, i.entry_id LIMIT ?`, agentID, postID, limit)
-	if err != nil {
-		return nil, fmt.Errorf("board: pending automation: %w", err)
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("board: pending automation: %w", err)
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
-}
-
-// ClaimPendingAutomated atomically claims one pending automated ping. It
-// returns stale=true when a previous claim expired, so the caller can reconcile
-// the admission before retrying.
-func (s *Store) ClaimPendingAutomated(ctx context.Context, agentID, postID, claimToken string, staleAfter time.Duration) (entryID string, stale bool, err error) {
-	claimToken = strings.TrimSpace(claimToken)
-	if claimToken == "" {
-		return "", false, fmt.Errorf("%w: claim token is required", ErrInvalid)
-	}
-	if staleAfter <= 0 {
-		staleAfter = 10 * time.Minute
-	}
-	now := s.now()
-	cutoff := now.Add(-staleAfter)
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return "", false, fmt.Errorf("board: begin claim: %w", err)
-	}
-	defer tx.Rollback()
-
-	var claimedAt sql.NullTime
-	err = tx.QueryRowContext(ctx,
-		`SELECT i.entry_id, i.claimed_at FROM brd_inbox i
-		 WHERE i.agent_id = ? AND i.post_id = ? AND i.mode = 'automated' AND i.processed_at IS NULL
-		   AND (i.claimed_at IS NULL OR i.claimed_at < ?)
-		   AND EXISTS (SELECT 1 FROM brd_participants p
-		               WHERE p.post_id = i.post_id AND p.kind = 'agent' AND p.id = i.agent_id)
-		 ORDER BY i.created_at, i.entry_id LIMIT 1`,
-		agentID, postID, cutoff,
-	).Scan(&entryID, &claimedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("board: select claim: %w", err)
-	}
-
-	result, err := tx.ExecContext(ctx,
-		`UPDATE brd_inbox
-		 SET claimed_at = ?, claim_token = ?
-		 WHERE agent_id = ? AND entry_id = ? AND processed_at IS NULL
-		   AND (claimed_at IS NULL OR claimed_at < ?)
-		   AND EXISTS (SELECT 1 FROM brd_participants p
-		               WHERE p.post_id = brd_inbox.post_id AND p.kind = 'agent'
-		                 AND p.id = brd_inbox.agent_id)`,
-		now, claimToken, agentID, entryID, cutoff,
-	)
-	if err != nil {
-		return "", false, fmt.Errorf("board: claim inbox: %w", err)
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return "", false, fmt.Errorf("board: claim inbox: %w", err)
-	}
-	if rows == 0 {
-		return "", false, nil
-	}
-	if err := tx.Commit(); err != nil {
-		return "", false, fmt.Errorf("board: commit claim: %w", err)
-	}
-	return entryID, claimedAt.Valid, nil
-}
-
-// ReserveAutomationTurnForEntry atomically reserves the cooldown and one turn
-// of the per-post budget for a specific inbox entry. If the entry already has
-// a reservation, it is reused instead of incrementing the counter again.
-func (s *Store) ReserveAutomationTurnForEntry(ctx context.Context, agentID, postID, entryID string, cooldown time.Duration, maxTurns int) (bool, error) {
-	if maxTurns <= 0 {
-		return false, fmt.Errorf("%w: max turns must be > 0", ErrInvalid)
-	}
-	if cooldown < 0 {
-		cooldown = 0
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return false, fmt.Errorf("board: begin reserve automation turn: %w", err)
-	}
-	defer tx.Rollback()
-
-	var reserved sql.NullTime
-	err = tx.QueryRowContext(ctx,
-		`SELECT turn_reserved_at FROM brd_inbox WHERE agent_id = ? AND entry_id = ?`,
-		agentID, entryID,
-	).Scan(&reserved)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, fmt.Errorf("%w: inbox entry %q", ErrNotFound, entryID)
-	}
-	if err != nil {
-		return false, fmt.Errorf("board: read automation reservation: %w", err)
-	}
-	if reserved.Valid {
-		// The turn was already counted. Reuse is still an admission, so it
-		// must wait out the shared cooldown and refresh it atomically;
-		// otherwise another entry could reserve and admit in the gap before
-		// ConfirmAutomationAdmission updates the timestamp.
-		now := s.now()
-		result, err := tx.ExecContext(ctx,
-			`UPDATE brd_automations
-			 SET last_turn_at = ?, updated_at = ?
-			 WHERE agent_id = ? AND post_id = ? AND paused_at IS NULL
-			   AND turns <= ? AND (last_turn_at IS NULL OR last_turn_at <= ?)`,
-			now, now, agentID, postID, maxTurns, now.Add(-cooldown),
-		)
-		if err != nil {
-			return false, fmt.Errorf("board: reuse automation reservation: %w", err)
-		}
-		rows, err := result.RowsAffected()
-		if err != nil {
-			return false, fmt.Errorf("board: reuse automation reservation: %w", err)
-		}
-		if rows == 0 {
-			return false, nil
-		}
-		if err := tx.Commit(); err != nil {
-			return false, fmt.Errorf("board: commit automation reservation: %w", err)
-		}
-		return true, nil
-	}
-
-	now := s.now()
-	cutoff := now.Add(-cooldown)
-	result, err := tx.ExecContext(ctx,
-		`UPDATE brd_automations
-		 SET last_turn_at = ?, turns = turns + 1, updated_at = ?
-		 WHERE agent_id = ? AND post_id = ? AND paused_at IS NULL
-		   AND turns < ? AND (last_turn_at IS NULL OR last_turn_at <= ?)`,
-		now, now, agentID, postID, maxTurns, cutoff,
-	)
-	if err != nil {
-		return false, fmt.Errorf("board: reserve automation turn: %w", err)
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("board: reserve automation turn: %w", err)
-	}
-	if rows == 0 {
-		return false, nil
-	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE brd_inbox SET turn_reserved_at = ?
-		 WHERE agent_id = ? AND entry_id = ?`,
-		now, agentID, entryID,
-	); err != nil {
-		return false, fmt.Errorf("board: record automation reservation: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("board: commit automation reservation: %w", err)
-	}
-	return true, nil
-}
-
-// RecordAutomationSession stores the dedicated session after an admission
-// that already reserved its turn.
-func (s *Store) RecordAutomationSession(ctx context.Context, agentID, postID, sessionID string) error {
-	now := s.now()
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE brd_automations SET session_id = ?, updated_at = ?
-		 WHERE agent_id = ? AND post_id = ?`,
-		sessionID, now, agentID, postID,
-	); err != nil {
-		return fmt.Errorf("board: record automation session: %w", err)
-	}
-	return s.bindSessionAt(ctx, agentID, sessionID, postID, now, automationSessionBindingTTL)
-}
-
-// ConfirmAutomationAdmission refreshes the cooldown after a successful
-// admission, so the next entry cannot reserve immediately after a retry whose
-// reservation was made before an earlier failed attempt.
-func (s *Store) ConfirmAutomationAdmission(ctx context.Context, agentID, postID, sessionID string) error {
-	now := s.now()
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE brd_automations SET session_id = ?, last_turn_at = ?, updated_at = ?
-		 WHERE agent_id = ? AND post_id = ?`,
-		sessionID, now, now, agentID, postID,
-	); err != nil {
-		return fmt.Errorf("board: confirm automation admission: %w", err)
-	}
-	return s.bindSessionAt(ctx, agentID, sessionID, postID, now, automationSessionBindingTTL)
-}
-
-// RecordAutomationAdmission reconciles a stale claim that was already
-// admitted. It records the session and stamps the turn budget, since the
-// original reservation may have been lost with a crash.
-func (s *Store) RecordAutomationAdmission(ctx context.Context, agentID, postID, sessionID string) error {
-	now := s.now()
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE brd_automations
-		 SET session_id = ?, last_turn_at = ?, updated_at = ?
-		 WHERE agent_id = ? AND post_id = ?`,
-		sessionID, now, now, agentID, postID,
-	); err != nil {
-		return fmt.Errorf("board: reconcile automation admission: %w", err)
-	}
-	return s.bindSessionAt(ctx, agentID, sessionID, postID, now, automationSessionBindingTTL)
-}
-
-// PauseAutomation stops automation for an agent+post.
-func (s *Store) PauseAutomation(ctx context.Context, agentID, postID, reason string) error {
-	now := s.now()
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE brd_automations
-		 SET paused_at = ?, pause_reason = ?, updated_at = ?
-		 WHERE agent_id = ? AND post_id = ?`,
-		now, strings.TrimSpace(reason), now, agentID, postID,
-	); err != nil {
-		return fmt.Errorf("board: pause automation: %w", err)
-	}
-	return nil
-}
-
-// InboxAttempts returns the admission attempt count for one ping.
-func (s *Store) InboxAttempts(ctx context.Context, agentID, entryID string) (int, error) {
-	var attempts int
-	err := s.db.QueryRowContext(ctx,
-		`SELECT attempts FROM brd_inbox WHERE agent_id = ? AND entry_id = ?`,
-		agentID, entryID,
-	).Scan(&attempts)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("%w: inbox ping %q", ErrNotFound, entryID)
-	}
-	if err != nil {
-		return 0, fmt.Errorf("board: read inbox attempts: %w", err)
-	}
-	return attempts, nil
-}
-
-// MarkInboxSession records the main session used by an explicit promote.
-func (s *Store) MarkInboxSession(ctx context.Context, agentID, postID, sessionID string) error {
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE brd_inbox SET session_id = ?
-		 WHERE agent_id = ? AND post_id = ? AND read_at IS NULL`,
-		sessionID, agentID, postID,
-	); err != nil {
-		return fmt.Errorf("board: mark inbox session: %w", err)
-	}
-	return nil
-}
-
-// CreateAlert records a user-facing automation alert.
-func (s *Store) CreateAlert(ctx context.Context, agentID, postID, message string) (Alert, error) {
-	alert := Alert{
-		ID:        newID("alt_"),
-		AgentID:   strings.TrimSpace(agentID),
-		PostID:    strings.TrimSpace(postID),
-		Message:   strings.TrimSpace(message),
-		CreatedAt: s.now(),
-	}
-	if alert.AgentID == "" || alert.Message == "" {
-		return Alert{}, fmt.Errorf("%w: agent and message are required", ErrInvalid)
-	}
-	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO brd_alerts (id, agent_id, post_id, message, created_at)
-		 VALUES (?, ?, ?, ?, ?)`,
-		alert.ID, alert.AgentID, alert.PostID, alert.Message, alert.CreatedAt,
-	); err != nil {
-		return Alert{}, fmt.Errorf("board: create alert: %w", err)
-	}
-	return alert, nil
-}
-
 func upsertSubscription(ctx context.Context, q queryer, agentID, postID string, aware bool, now time.Time) error {
 	if _, err := q.ExecContext(ctx,
 		`INSERT INTO brd_subscriptions (agent_id, post_id, aware, created_at)
@@ -1597,9 +1008,4 @@ func upsertSubscription(ctx context.Context, q queryer, agentID, postID string, 
 		return fmt.Errorf("board: upsert subscription: %w", err)
 	}
 	return nil
-}
-
-type SessionState struct {
-	SessionID string
-	Turns     int
 }

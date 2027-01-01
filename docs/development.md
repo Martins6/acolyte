@@ -8,7 +8,7 @@
 ├── e2e/                    # Opt-in live end-to-end tests (build tag: e2e)
 ├── internal/
 │   ├── agent/             # --config parsing + create/adopt workflow
-│   ├── board/             # Global internal board (posts, messages, inbox, automation)
+│   ├── board/             # Global internal board (posts, messages, inbox)
 │   ├── comm/              # Envelope router, outbox sink, Telegram adapter + test emulator
 │   ├── cron/              # Shared scheduler + execution
 │   ├── daemon/            # Per-agent adapter lifecycle + routing
@@ -17,7 +17,7 @@
 │   ├── opencode/          # OpenCode V2 integration
 │   ├── paths/             # $ACOLYTE_HOME + workspace layout
 │   ├── registry/          # Global agent identity store
-│   ├── routine/           # Registered routines (dream, heartbeat)
+│   ├── routine/           # Registered routines (dream)
 │   ├── secrets/           # Layered .env loading
 │   ├── store/             # Per-agent SQLite store + module schemas
 │   ├── storepool/         # Refcounted shared per-agent stores

@@ -379,10 +379,13 @@ func TestRunCronRoutineList(t *testing.T) {
 	if err := runCronRoutineList(&out); err != nil {
 		t.Fatalf("routine-list: %v", err)
 	}
-	for _, want := range []string{`"name": "dream"`, `"name": "heartbeat"`, `"days"`, `"interval"`} {
+	for _, want := range []string{`"name": "dream"`, `"days"`} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("routine-list missing %q:\n%s", want, out.String())
 		}
+	}
+	if strings.Contains(out.String(), `"heartbeat"`) {
+		t.Errorf("routine-list still has heartbeat:\n%s", out.String())
 	}
 }
 

@@ -30,7 +30,7 @@ func dreamAnalysisPermissions(workspace string) []opencode.PermissionRule {
 }
 
 // dreamWriterPermissions confines the writer turn to the memory allowlist:
-// `.acolyte/*.md` (except HEARTBEAT.md and WORKSPACE.md) and
+// `.acolyte/*.md` (except WORKSPACE.md and a legacy HEARTBEAT.md) and
 // `.agents/skills/<id>/SKILL.md`. Shell stays denied so the model cannot create
 // symlinks, replace memory roots, or write elsewhere through commands. The
 // post-turn snapshot remains as a second, policy-level check.

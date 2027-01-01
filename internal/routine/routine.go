@@ -195,7 +195,6 @@ func Default() *Registry {
 	defaultOnce.Do(func() {
 		defaultReg = NewRegistry()
 		_ = defaultReg.Register(dreamRoutine{})
-		_ = defaultReg.Register(heartbeatRoutine{})
 	})
 	return defaultReg
 }

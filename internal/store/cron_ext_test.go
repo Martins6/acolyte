@@ -240,12 +240,12 @@ func TestAppendLog(t *testing.T) {
 func TestUpsertCronJobIfMatch(t *testing.T) {
 	s, _ := openTest(t)
 	capability := orch.CronJob{
-		Title: "heartbeat", Owner: "heartbeat", Kind: "routine", Routine: "heartbeat",
-		RoutineArgs: `{"interval":60}`, Spec: "@every 60m", Enabled: true,
+		Title: "digest", Owner: "memory-learn", Kind: "routine", Routine: "digest",
+		RoutineArgs: `{"days":1}`, Spec: "@every 60m", Enabled: true,
 	}
 
 	// Insert when the title is free.
-	matched, err := s.Orch().UpsertCronJobIfMatch(capability, "heartbeat", "routine", "heartbeat")
+	matched, err := s.Orch().UpsertCronJobIfMatch(capability, "memory-learn", "routine", "digest")
 	if err != nil {
 		t.Fatalf("UpsertCronJobIfMatch(insert) error: %v", err)
 	}
@@ -256,15 +256,15 @@ func TestUpsertCronJobIfMatch(t *testing.T) {
 	// Update when the existing row keeps the capability identity.
 	update := capability
 	update.Spec = "@every 30m"
-	update.RoutineArgs = `{"interval":30}`
-	matched, err = s.Orch().UpsertCronJobIfMatch(update, "heartbeat", "routine", "heartbeat")
+	update.RoutineArgs = `{"days":2}`
+	matched, err = s.Orch().UpsertCronJobIfMatch(update, "memory-learn", "routine", "digest")
 	if err != nil {
 		t.Fatalf("UpsertCronJobIfMatch(update) error: %v", err)
 	}
 	if !matched {
 		t.Fatal("UpsertCronJobIfMatch(update) = false, want true")
 	}
-	got, err := s.Orch().GetCronJobByTitle("heartbeat")
+	got, err := s.Orch().GetCronJobByTitle("digest")
 	if err != nil {
 		t.Fatalf("GetCronJobByTitle() error: %v", err)
 	}
@@ -274,21 +274,21 @@ func TestUpsertCronJobIfMatch(t *testing.T) {
 
 	// A user job that grabbed the title blocks the upsert: no match, row
 	// untouched.
-	if err := s.Orch().DeleteCronJob("heartbeat"); err != nil {
+	if err := s.Orch().DeleteCronJob("digest"); err != nil {
 		t.Fatalf("DeleteCronJob() error: %v", err)
 	}
-	userJob := orch.CronJob{Title: "heartbeat", Owner: "user", Kind: "prompt", Prompt: "hi", Spec: "@every 1h", Enabled: true}
+	userJob := orch.CronJob{Title: "digest", Owner: "user", Kind: "prompt", Prompt: "hi", Spec: "@every 1h", Enabled: true}
 	if err := s.Orch().AddCronJob(userJob); err != nil {
 		t.Fatalf("AddCronJob(user) error: %v", err)
 	}
-	matched, err = s.Orch().UpsertCronJobIfMatch(capability, "heartbeat", "routine", "heartbeat")
+	matched, err = s.Orch().UpsertCronJobIfMatch(capability, "memory-learn", "routine", "digest")
 	if err != nil {
 		t.Fatalf("UpsertCronJobIfMatch(conflict) error: %v", err)
 	}
 	if matched {
 		t.Error("UpsertCronJobIfMatch(conflict) = true, want false")
 	}
-	after, err := s.Orch().GetCronJobByTitle("heartbeat")
+	after, err := s.Orch().GetCronJobByTitle("digest")
 	if err != nil {
 		t.Fatalf("GetCronJobByTitle() error: %v", err)
 	}
@@ -297,8 +297,37 @@ func TestUpsertCronJobIfMatch(t *testing.T) {
 	}
 
 	// The job identity must match the expected identity.
-	if matched, err := s.Orch().UpsertCronJobIfMatch(userJob, "heartbeat", "routine", "heartbeat"); err == nil || matched {
+	if matched, err := s.Orch().UpsertCronJobIfMatch(userJob, "memory-learn", "routine", "digest"); err == nil || matched {
 		t.Fatalf("UpsertCronJobIfMatch(mismatched identity) = %v, %v; want false with error", matched, err)
+	}
+}
+
+func TestDeleteCronJobsByRoutine(t *testing.T) {
+	s, _ := openTest(t)
+	for _, job := range []orch.CronJob{
+		{Title: "legacy", Owner: "heartbeat", Kind: "routine", Routine: "heartbeat", Spec: "@every 1h", Enabled: true},
+		{Title: "dream", Owner: "memory-learn", Kind: "routine", Routine: "dream", Spec: "@every 72h", Enabled: true},
+		{Title: "heartbeat", Owner: "user", Kind: "prompt", Prompt: "hi", Spec: "@every 1h", Enabled: true},
+	} {
+		if err := s.Orch().AddCronJob(job); err != nil {
+			t.Fatalf("AddCronJob(%q) error: %v", job.Title, err)
+		}
+	}
+	removed, err := s.Orch().DeleteCronJobsByRoutine("heartbeat")
+	if err != nil {
+		t.Fatalf("DeleteCronJobsByRoutine() error: %v", err)
+	}
+	if removed != 1 {
+		t.Errorf("removed = %d, want 1", removed)
+	}
+	if _, err := s.Orch().GetCronJobByTitle("legacy"); !errors.Is(err, orch.ErrJobNotFound) {
+		t.Errorf("legacy heartbeat routine job still exists: %v", err)
+	}
+	if _, err := s.Orch().GetCronJobByTitle("dream"); err != nil {
+		t.Errorf("dream routine job was deleted: %v", err)
+	}
+	if _, err := s.Orch().GetCronJobByTitle("heartbeat"); err != nil {
+		t.Errorf("user prompt job titled heartbeat was deleted: %v", err)
 	}
 }
 

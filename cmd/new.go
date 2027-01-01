@@ -29,7 +29,7 @@ Example:
     "engine": { "model": "minimax-coding-plan/MiniMax-M3", "agent": "build" },
     "memory-learn": { "mode": "simple-dreaming", "args": { "days": 3 } },
     "communication": { "channels": ["telegram"], "telegram": { "allowed_users": ["@you"] } },
-    "schedule": { "timezone": "America/Sao_Paulo", "heartbeat_minutes": 60 }
+    "schedule": { "timezone": "America/Sao_Paulo" }
   }'`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {

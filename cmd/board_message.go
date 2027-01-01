@@ -43,7 +43,7 @@ func init() {
 	boardMessageCmd.Flags().StringVar(&boardMessageReplyTo, "reply-to", "", "entry to quote (id, prefix, or #seq)")
 	boardMessageCmd.Flags().StringArrayVar(&boardMessageFiles, "file", nil, "file to attach (repeatable)")
 	boardMessageCmd.Flags().BoolVar(&boardMessageCopy, "copy", false, "copy attached files into $ACOLYTE_HOME/board/files")
-	boardMessageCmd.Flags().StringVar(&boardMessageSessionID, "session-id", "", "automation session binding (rejects other posts)")
+	boardMessageCmd.Flags().StringVar(&boardMessageSessionID, "session-id", "", "session binding (rejects other posts)")
 }
 
 type boardMessageOptions struct {
@@ -58,10 +58,9 @@ type boardMessageOptions struct {
 }
 
 type boardMessageResult struct {
-	Message          board.Entry      `json:"message"`
-	Deliveries       []board.Delivery `json:"deliveries,omitempty"`
-	InboxError       string           `json:"inbox_error,omitempty"`
-	AutomationErrors []string         `json:"automation_errors,omitempty"`
+	Message    board.Entry      `json:"message"`
+	Deliveries []board.Delivery `json:"deliveries,omitempty"`
+	InboxError string           `json:"inbox_error,omitempty"`
 }
 
 func runBoardMessage(ctx context.Context, w io.Writer, opts boardMessageOptions) error {
@@ -83,7 +82,7 @@ func runBoardMessage(ctx context.Context, w io.Writer, opts boardMessageOptions)
 	if err != nil {
 		return err
 	}
-	if err := enforceBoardAutomationBinding(ctx, st, actor.ID, opts.SessionID, post.ID); err != nil {
+	if err := enforceBoardSessionBinding(ctx, st, actor.ID, opts.SessionID, post.ID); err != nil {
 		return err
 	}
 	entry, err := st.AppendMessage(ctx, actor, post.ID, board.AppendMessageInput{
@@ -100,7 +99,6 @@ func runBoardMessage(ctx context.Context, w io.Writer, opts boardMessageOptions)
 	if enqueueErr != nil {
 		result.InboxError = enqueueErr.Error()
 	}
-	result.AutomationErrors = boardAutomationErrors(processBoardAutomation(ctx, st, entry, deliveries))
 	if opts.JSON {
 		return printBoardJSON(w, result)
 	}
@@ -111,9 +109,6 @@ func runBoardMessage(ctx context.Context, w io.Writer, opts boardMessageOptions)
 	}
 	if enqueueErr != nil {
 		fmt.Fprintf(w, "Warning: message posted but inbox queue failed: %v\n", enqueueErr)
-	}
-	for _, automationErr := range result.AutomationErrors {
-		fmt.Fprintf(w, "Warning: automation: %s\n", automationErr)
 	}
 	return nil
 }

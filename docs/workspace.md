@@ -12,8 +12,7 @@
 │   ├── SOUL.md               #   core behaviour
 │   ├── TOOLS.md              #   tool behaviour + workflows
 │   ├── USER.md               #   user profile memory
-│   ├── WORKSPACE.md          #   where files go
-│   └── HEARTBEAT.md          #   what to look for on a heartbeat
+│   └── WORKSPACE.md          #   where files go
 ├── projects/                 # agent-created work (one folder per unit of work)
 ├── .agents/skills/           # learned OpenCode skills
 ├── .opencode/agents/         # optional OpenCode agent overrides
@@ -36,11 +35,18 @@
   [`communication/board.md`](communication/board.md).
 - When `communication.board.mode` is `skill`, the workspace also gets
   `.agents/skills/board/SKILL.md` and marker blocks in `AGENTS.md` and
-  `.acolyte/CONFIG.md`. `args.heartbeat: true` adds the block in
-  `.acolyte/HEARTBEAT.md`.
-- Every workspace also gets `.opencode/tools/board_read.ts` and
-  `.opencode/tools/board_reply.ts` (the safe automation tools). They call
-  `acolyte board` through `execFile`, never a shell.
+  `.acolyte/CONFIG.md`.
+- A legacy `.acolyte/HEARTBEAT.md` is migrated by board artifact planning to
+  `.acolyte/archive/HEARTBEAT.md` (with any legacy board block stripped). The archive sits outside
+  the `.acolyte/*.md` OpenCode instruction glob, so old heartbeat notes stay preserved but never
+  load into turns. An existing archive with different content is never overwritten.
+- Board artifact planning also migrates older workspaces: prior Acolyte-generated
+  board skills are updated (or deleted on `disable`), and an exact copy of the legacy
+  `.opencode/tools/board_reply.ts` is deleted. Locally modified files are left
+  untouched or refused.
+- Every workspace also gets `.opencode/tools/board_read.ts` (the safe board
+  read tool used by explicit manual promotion). It calls `acolyte board`
+  through `execFile`, never a shell.
 - `workspace/.env` and `$ACOLYTE_HOME/.env` are optional, gitignored, and never scaffolded by
   `acolyte new`; see [Secrets](README.md#secrets).
 - Inbound Telegram media is written under `media/inbound/<type>/`, outbound images under
