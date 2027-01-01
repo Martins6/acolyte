@@ -238,6 +238,24 @@ func (s *Store) DeleteCronJobIfMatch(title, owner, kind, routine string) (bool, 
 	return affected > 0, nil
 }
 
+// DeleteCronJobsByRoutine removes every routine job bound to the named
+// routine. It is used to clean up jobs for removed built-in routines without
+// touching ordinary prompt/shell jobs.
+func (s *Store) DeleteCronJobsByRoutine(routine string) (int64, error) {
+	result, err := s.db.Exec(
+		`DELETE FROM orch_cron_jobs WHERE kind = 'routine' AND routine = ?`,
+		strings.TrimSpace(routine),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("orch: delete cron jobs for routine %q: %w", routine, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("orch: delete cron jobs for routine %q: %w", routine, err)
+	}
+	return affected, nil
+}
+
 // SetCronJobEnabled toggles a job without deleting it.
 func (s *Store) SetCronJobEnabled(title string, enabled bool) error {
 	result, err := s.db.Exec(`UPDATE orch_cron_jobs SET enabled = ? WHERE title = ?`,

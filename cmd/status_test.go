@@ -52,7 +52,7 @@ func TestRunStatusEmpty(t *testing.T) {
 func TestRunStatusList(t *testing.T) {
 	setupAgentHome(t)
 	ws := filepath.Join(t.TempDir(), "valet")
-	createTestAgent(t, "valet", ws, `{"schedule":{"timezone":"UTC","heartbeat_minutes":60}}`)
+	createTestAgent(t, "valet", ws, `{"schedule":{"timezone":"UTC"}}`)
 
 	var out bytes.Buffer
 	if err := runStatus(&out, ""); err != nil {
@@ -151,7 +151,7 @@ func TestRunStatusDetail(t *testing.T) {
 	createTestAgent(t, "valet", ws, `{
 		"description": "Personal assistant",
 		"memory-learn": { "mode": "simple-dreaming", "args": { "days": 3 } },
-		"schedule": { "timezone": "UTC", "heartbeat_minutes": 30 }
+		"schedule": { "timezone": "UTC" }
 	}`)
 
 	st, err := store.Open(ws)
@@ -200,7 +200,7 @@ func TestRunStatusDetail(t *testing.T) {
 		"Last message: 2026-11-14 10:30",
 		"Jobs:        2",
 		"dream",
-		"heartbeat",
+		"daily-check-in",
 		"memory-learn",
 	} {
 		if !strings.Contains(text, want) {

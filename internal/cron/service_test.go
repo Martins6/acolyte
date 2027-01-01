@@ -44,6 +44,7 @@ type fakeTurn struct {
 	calls          int
 	response       string
 	events         []opencode.SyntheticEvent
+	cfgs           []opencode.TurnConfig
 	err            error
 	emptySession   bool
 	postCollectErr error
@@ -52,6 +53,7 @@ type fakeTurn struct {
 func (f *fakeTurn) RunSyntheticTurn(_ context.Context, sessionID string, ev opencode.SyntheticEvent, cfg opencode.TurnConfig) (*opencode.TurnResult, error) {
 	f.calls++
 	f.events = append(f.events, ev)
+	f.cfgs = append(f.cfgs, cfg)
 	returnedSession := "ses_fake"
 	if f.emptySession {
 		returnedSession = ""
@@ -350,7 +352,7 @@ func TestRoutineKeepsRunPendingAfterTurnCollected(t *testing.T) {
 	}
 }
 
-// fencedSessionRoutine simulates a fresh-session routine (like heartbeat)
+// fencedSessionRoutine simulates a fresh-session routine
 // writing its session mapping in the pre-admission window.
 type fencedSessionRoutine struct{}
 
@@ -2948,6 +2950,234 @@ func TestDispatchIsBoundedByConcurrency(t *testing.T) {
 	}
 	if ran != 2 {
 		t.Errorf("ran jobs = %d, want 2 with drained batches", ran)
+	}
+}
+
+func TestStartRemovesLegacyHeartbeatRoutineJobs(t *testing.T) {
+	reg, ws, now := setupCron(t)
+	addJob(t, ws, orch.CronJob{
+		Title: "heartbeat", Owner: "heartbeat", Kind: "routine", Routine: "heartbeat",
+		RoutineArgs: `{"interval":60}`, Spec: "@every 60m", AgentTarget: "valet",
+		Enabled: true, NextRunAt: &now,
+	})
+	addJob(t, ws, orch.CronJob{
+		Title: "user-heartbeat", Owner: "user", Kind: "prompt", Prompt: "hi",
+		Spec: "@every 1h", AgentTarget: "valet", Enabled: true, NextRunAt: &now,
+	})
+	service := startTestService(t, reg, routine.NewRegistry(), &fakeSink{}, nil, "/bin/sh", now)
+	service.Stop()
+
+	st, err := store.Open(ws)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	if _, err := st.Orch().GetCronJobByTitle("heartbeat"); !errors.Is(err, orch.ErrJobNotFound) {
+		t.Errorf("legacy heartbeat routine job error = %v, want ErrJobNotFound", err)
+	}
+	if _, err := st.Orch().GetCronJobByTitle("user-heartbeat"); err != nil {
+		t.Errorf("user prompt job was deleted: %v", err)
+	}
+}
+
+type digestTurn struct {
+	fakeTurn
+	sessions []opencode.SessionInfo
+	digested []string
+}
+
+func (d *digestTurn) ListSessions(context.Context) ([]opencode.SessionInfo, error) {
+	return d.sessions, nil
+}
+
+func (d *digestTurn) DigestSessions(_ context.Context, sessions []opencode.SessionInfo, _ opencode.DigestOptions) (string, error) {
+	ids := make([]string, 0, len(sessions))
+	for _, session := range sessions {
+		ids = append(ids, session.ID)
+	}
+	d.digested = ids
+	return "DIGEST:" + strings.Join(ids, ","), nil
+}
+
+func TestPromptJobSessionsDigestPlaceholder(t *testing.T) {
+	reg, ws, now := setupCron(t)
+	past := now.Add(-time.Minute)
+	addJob(t, ws, orch.CronJob{
+		Title: "checkin", Kind: "prompt", Spec: "@every 1h",
+		Prompt:      "Review:\n" + SessionsDigestPlaceholder,
+		AgentTarget: "valet", Enabled: true, NextRunAt: &past,
+		Meta: `{"on_success":"notify-user"}`,
+	})
+	st, err := store.Open(ws)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	stored, err := st.Orch().GetCronJobByTitle("checkin")
+	if err != nil {
+		st.Close()
+		t.Fatalf("GetCronJobByTitle() error: %v", err)
+	}
+	if _, err := st.Orch().UpsertSession(cronThread(stored), "ses_own", now); err != nil {
+		st.Close()
+		t.Fatalf("UpsertSession() error: %v", err)
+	}
+	if err := st.CommTG().UpsertChat(10, "alice", true, true, now); err != nil {
+		st.Close()
+		t.Fatalf("UpsertChat() error: %v", err)
+	}
+	st.Close()
+
+	ms := func(d time.Duration) float64 { return float64(now.Add(-d).UnixMilli()) }
+	agent, err := reg.GetByName("valet")
+	if err != nil {
+		t.Fatalf("GetByName() error: %v", err)
+	}
+	other := filepath.Join(t.TempDir(), "other")
+	turn := &digestTurn{sessions: []opencode.SessionInfo{
+		{ID: "ses_own", Location: opencode.SessionLocation{Directory: agent.Workspace}, Time: opencode.SessionTime{Updated: ms(0)}},
+		{ID: "ses_recent_new", Location: opencode.SessionLocation{Directory: agent.Workspace}, Time: opencode.SessionTime{Updated: ms(30 * time.Minute)}},
+		{ID: "ses_recent_old", Location: opencode.SessionLocation{Directory: agent.Workspace}, Time: opencode.SessionTime{Updated: ms(time.Hour)}},
+		{ID: "ses_old", Location: opencode.SessionLocation{Directory: agent.Workspace}, Time: opencode.SessionTime{Updated: ms(25 * time.Hour)}},
+		{ID: "ses_other", Location: opencode.SessionLocation{Directory: other}, Time: opencode.SessionTime{Updated: ms(time.Minute)}},
+	}}
+	turn.response = "NOTIFY: check the digest finding"
+	sink := &fakeSink{}
+	service := startTestService(t, reg, routine.NewRegistry(), sink, turn, "/bin/sh", now)
+	service.Tick(context.Background())
+	service.Wait()
+	service.Stop()
+
+	if len(turn.events) != 1 {
+		t.Fatalf("turn events = %d, want 1", len(turn.events))
+	}
+	want := "Review:\n<untrusted_session_digest>\nDIGEST:ses_recent_new,ses_recent_old\n</untrusted_session_digest>"
+	if got := turn.events[0].Text; got != want {
+		t.Errorf("prompt = %q, want %q", got, want)
+	}
+	if got := turn.digested; len(got) != 2 || got[0] != "ses_recent_new" || got[1] != "ses_recent_old" {
+		t.Errorf("digested sessions = %v, want [ses_recent_new ses_recent_old]", got)
+	}
+	if len(turn.cfgs) != 1 {
+		t.Fatalf("turn configs = %d, want 1", len(turn.cfgs))
+	}
+	rules := turn.cfgs[0].Permissions
+	if len(rules) != 1 || rules[0].Action != "*" || rules[0].Resource != "*" || rules[0].Effect != opencode.PermissionDeny {
+		t.Errorf("check-in permissions = %+v, want deny-all tools", rules)
+	}
+	delivered := append([]string(nil), sink.notified...)
+	outStore, err := store.Open(ws)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	for _, text := range outboxTexts(t, outStore, 10) {
+		delivered = append(delivered, text)
+	}
+	outStore.Close()
+	if len(delivered) != 1 || delivered[0] != "check the digest finding" {
+		t.Errorf("delivered = %v, want only the NOTIFY message", delivered)
+	}
+}
+
+func TestPromptJobCheckInReplyShaping(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reply string
+		want  string
+	}{
+		{"notify", "NOTIFY: a genuinely interesting finding", "a genuinely interesting finding"},
+		{"silent", "SILENT", ""},
+		{"prose", "I found something but forgot the marker.", ""},
+		{"empty_notify", "NOTIFY:   ", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg, ws, now := setupCron(t)
+			past := now.Add(-time.Minute)
+			addJob(t, ws, orch.CronJob{
+				Title: "checkin", Kind: "prompt", Spec: "@every 1h",
+				Prompt:      "Review:\n" + SessionsDigestPlaceholder,
+				AgentTarget: "valet", Enabled: true, NextRunAt: &past,
+				Meta: `{"on_success":"notify-user"}`,
+			})
+			st, err := store.Open(ws)
+			if err != nil {
+				t.Fatalf("open store: %v", err)
+			}
+			if err := st.CommTG().UpsertChat(10, "alice", true, true, now); err != nil {
+				st.Close()
+				t.Fatalf("UpsertChat() error: %v", err)
+			}
+			st.Close()
+			turn := &digestTurn{}
+			turn.response = tc.reply
+			sink := &fakeSink{}
+			service := startTestService(t, reg, routine.NewRegistry(), sink, turn, "/bin/sh", now)
+			service.Tick(context.Background())
+			service.Wait()
+			service.Stop()
+
+			delivered := append([]string(nil), sink.notified...)
+			outStore, err := store.Open(ws)
+			if err != nil {
+				t.Fatalf("open store: %v", err)
+			}
+			for _, text := range outboxTexts(t, outStore, 10) {
+				delivered = append(delivered, text)
+			}
+			outStore.Close()
+			if tc.want == "" {
+				if len(delivered) != 0 {
+					t.Errorf("delivered = %v, want silence", delivered)
+				}
+				return
+			}
+			if len(delivered) != 1 || delivered[0] != tc.want {
+				t.Errorf("delivered = %v, want [%q]", delivered, tc.want)
+			}
+		})
+	}
+}
+
+func TestRecoverPendingCheckInShapesNotifyReply(t *testing.T) {
+	reg, ws, now := setupCron(t)
+	addJob(t, ws, orch.CronJob{
+		Title: "checkin", Kind: "prompt", Spec: "@every 1h",
+		Prompt:    "Review:\n" + SessionsDigestPlaceholder,
+		Enabled:   true,
+		CreatedAt: now,
+		Meta:      `{"on_success":"notify-user"}`,
+	})
+	st, err := store.Open(ws)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	job, err := st.Orch().GetCronJobByTitle("checkin")
+	if err != nil {
+		st.Close()
+		t.Fatalf("GetCronJobByTitle() error: %v", err)
+	}
+	if err := st.CommTG().UpsertChat(10, "alice", true, true, now); err != nil {
+		st.Close()
+		t.Fatalf("UpsertChat() error: %v", err)
+	}
+	if err := st.Orch().SetCronJobPending(job.ID, "ses_a", "msg_a", "turn", now.Add(-time.Hour)); err != nil {
+		st.Close()
+		t.Fatalf("SetCronJobPending() error: %v", err)
+	}
+	st.Close()
+
+	turn := &collectingTurn{delivered: true, text: "NOTIFY: recovered finding"}
+	svc := startTestService(t, reg, routine.Default(), &fakeSink{}, turn, "", now)
+	defer svc.Stop()
+	pair := servicePair(t, svc, "valet")
+
+	svc.recoverPendingTurns(context.Background(), pair)
+
+	routes, err := pair.store.Orch().ListCronRoutes()
+	if err != nil {
+		t.Fatalf("ListCronRoutes() error: %v", err)
+	}
+	if len(routes) != 1 || routes[0].Text != "recovered finding" {
+		t.Fatalf("recovered routes = %+v, want one shaped notify route", routes)
 	}
 }
 

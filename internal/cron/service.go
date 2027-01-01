@@ -300,6 +300,12 @@ func (s *Service) refresh() {
 			log.Printf("cron: open store for %s: %v", name, err)
 			continue
 		}
+		// Clean up jobs for the removed heartbeat routine on startup/refresh.
+		if removed, err := st.Orch().DeleteCronJobsByRoutine("heartbeat"); err != nil {
+			log.Printf("cron: clean legacy heartbeat jobs for %s: %v", name, err)
+		} else if removed > 0 {
+			log.Printf("cron: removed %d legacy heartbeat job(s) for %s", removed, name)
+		}
 		s.mu.Lock()
 		if _, exists := s.agents[name]; exists {
 			s.mu.Unlock()
@@ -623,6 +629,11 @@ func (s *Service) recoverPendingTurns(ctx context.Context, pair *agentStore) {
 			releaseLock()
 			continue
 		}
+		if pending.Kind == "turn" {
+			// Check-in replies are shaped identically to the live path: only a
+			// NOTIFY: line is routed, anything else is silence.
+			shapePromptResult(job, result)
+		}
 		if pending.Kind == "routine" && result != nil && result.SessionID != "" {
 			updated, err := pair.store.Orch().UpsertCronSessionIfPending(job.ID, pending.MarkerID, cronThread(job), result.SessionID, s.now())
 			if err != nil {
@@ -932,9 +943,9 @@ func (s *Service) route(ctx context.Context, st *store.Store, agent registry.Age
 		switch {
 		case job.Kind == "routine":
 			// Routine output is internal by default. Routines that need to
-			// reach the user do so through their own tools (for example the
-			// heartbeat running `acolyte notify-user`), and an explicit
-			// on_success/on_failure can still opt in.
+			// reach the user do so through their own tools (for example
+			// `acolyte notify-user`), and an explicit on_success/on_failure
+			// can still opt in.
 			action = "log"
 		case success && job.Kind == "shell":
 			action = "inbox"

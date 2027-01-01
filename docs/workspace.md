@@ -12,8 +12,7 @@
 │   ├── SOUL.md               #   core behaviour
 │   ├── TOOLS.md              #   tool behaviour + workflows
 │   ├── USER.md               #   user profile memory
-│   ├── WORKSPACE.md          #   where files go
-│   └── HEARTBEAT.md          #   what to look for on a heartbeat
+│   └── WORKSPACE.md          #   where files go
 ├── projects/                 # agent-created work (one folder per unit of work)
 ├── .agents/skills/           # learned OpenCode skills
 ├── .opencode/agents/         # optional OpenCode agent overrides
@@ -37,9 +36,11 @@
 - When `communication.board.mode` is `skill`, the workspace also gets
   `.agents/skills/board/SKILL.md` and marker blocks in `AGENTS.md` and
   `.acolyte/CONFIG.md`.
+- A legacy user-authored `.acolyte/HEARTBEAT.md` is left untouched and inert; it is no longer
+  scaffolded or read by any routine. Any legacy board block inside it is removed by the board
+  artifacts migration.
 - Board artifact planning also migrates older workspaces: prior Acolyte-generated
-  board skills are updated (or deleted on `disable`), the legacy board block in
-  `.acolyte/HEARTBEAT.md` is removed, and an exact copy of the legacy
+  board skills are updated (or deleted on `disable`), and an exact copy of the legacy
   `.opencode/tools/board_reply.ts` is deleted. Locally modified files are left
   untouched or refused.
 - Every workspace also gets `.opencode/tools/board_read.ts` (the safe board

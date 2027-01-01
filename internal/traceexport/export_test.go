@@ -59,7 +59,7 @@ func TestExportWritesCompleteTrace(t *testing.T) {
 		t.Fatalf("append log: %v", err)
 	}
 	if err := st.Orch().AddCronJob(orch.CronJob{
-		Title: "heartbeat", Kind: "routine", Spec: "@every 1h", Routine: "heartbeat",
+		Title: "nightly", Kind: "routine", Spec: "@every 1h", Routine: "dream",
 		AgentTarget: "valet", Enabled: true, CreatedAt: now,
 	}); err != nil {
 		t.Fatalf("add cron job: %v", err)
@@ -208,7 +208,7 @@ func TestExportSingleSessionScope(t *testing.T) {
 		t.Fatalf("append log: %v", err)
 	}
 	if err := st.Orch().AddCronJob(orch.CronJob{
-		Title: "heartbeat", Kind: "routine", Spec: "@every 1h", Routine: "heartbeat",
+		Title: "nightly", Kind: "routine", Spec: "@every 1h", Routine: "dream",
 		AgentTarget: "valet", Enabled: true, CreatedAt: now,
 	}); err != nil {
 		t.Fatalf("add cron job: %v", err)
@@ -397,7 +397,7 @@ func TestExportSingleSessionScope(t *testing.T) {
 		for _, banned := range []string{
 			"ses_y", "hello y", "reply y", "env_in_y", "env_out_y",
 			"other chat reply", "bob", "other.jpg", "other media bytes",
-			"global turn completed", "heartbeat", "global cron route",
+			"global turn completed", "nightly", "global cron route",
 			"global dream note", `"notify"`, `"channel"`,
 		} {
 			if strings.Contains(content, banned) {

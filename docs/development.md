@@ -17,7 +17,7 @@
 │   ├── opencode/          # OpenCode V2 integration
 │   ├── paths/             # $ACOLYTE_HOME + workspace layout
 │   ├── registry/          # Global agent identity store
-│   ├── routine/           # Registered routines (dream, heartbeat)
+│   ├── routine/           # Registered routines (dream)
 │   ├── secrets/           # Layered .env loading
 │   ├── store/             # Per-agent SQLite store + module schemas
 │   ├── storepool/         # Refcounted shared per-agent stores
