@@ -388,6 +388,36 @@ func TestCreateAdoptKeepsStoredBoardMode(t *testing.T) {
 	}
 }
 
+func TestCreateAdoptCleansLegacyBoardArtifactsWhenDisabled(t *testing.T) {
+	_, ws := setup(t)
+	cfg := createTestConfig(t, `{}`)
+	if _, err := Create(context.Background(), CreateOptions{Name: "valet", Workspace: ws, Config: cfg}); err != nil {
+		t.Fatalf("Create() error: %v", err)
+	}
+	heartbeatPath := filepath.Join(ws, ".acolyte", "HEARTBEAT.md")
+	legacy := "# Heartbeat\n- keep me\n\n<!-- acolyte:board -->\n## Board inbox\n<!-- /acolyte:board -->\n"
+	if err := os.WriteFile(heartbeatPath, []byte(legacy), 0644); err != nil {
+		t.Fatalf("write legacy HEARTBEAT.md: %v", err)
+	}
+
+	// Adoption must run the artifact migration even when the effective board
+	// mode is disabled.
+	if _, err := Create(context.Background(), CreateOptions{Name: "valet", Workspace: ws, Config: cfg}); err != nil {
+		t.Fatalf("Create(adopt) error: %v", err)
+	}
+	raw, err := os.ReadFile(heartbeatPath)
+	if err != nil {
+		t.Fatalf("read HEARTBEAT.md: %v", err)
+	}
+	got := string(raw)
+	if strings.Contains(got, "acolyte:board") || strings.Contains(got, "Board inbox") {
+		t.Errorf("legacy board block not removed: %q", got)
+	}
+	if !strings.Contains(got, "keep me") {
+		t.Errorf("user heartbeat content lost: %q", got)
+	}
+}
+
 func TestCreateAdopt(t *testing.T) {
 	_, ws := setup(t)
 	cfg := createTestConfig(t, `{"description": "first"}`)
