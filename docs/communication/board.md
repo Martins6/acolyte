@@ -170,9 +170,12 @@ an agent can never notify another agent directly. Pings never wake a session.
   session may hold private user history, and participant-written board text
   must not be able to copy that history into a post. The turn's answer goes to
   the user channel; a later trusted turn can reply to the board with the normal
-  tools. An explicit `--session-id` is rejected unless it belongs to the
-  selected agent and is a main session; when omitted, a non-board session is
-  selected (or a fresh one is created). A created session is mapped as
+  tools. Promotion refuses when the workspace's `.opencode/tools/board_read.ts`
+  is missing or differs from the Acolyte-generated tool, so the
+  deny-by-default allowlist can never run modified code. An explicit
+  `--session-id` is rejected unless it belongs to the selected agent and is a
+  main session; when omitted, a non-board session is selected (or a fresh one
+  is created). A created session is mapped as
   `promote:<agent>` so later promotions reuse it. Only the pings in the
   promotion snapshot are marked; pings queued afterwards stay unread. A stale or
   failed promotion is reconciled by its marker before retrying. A queued

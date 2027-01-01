@@ -377,6 +377,22 @@ func TestPlanBoardArtifactsPreservesModifiedLegacyBoardReplyTool(t *testing.T) {
 	}
 }
 
+func TestValidateBoardReadTool(t *testing.T) {
+	ws := t.TempDir()
+	if err := ValidateBoardReadTool(ws); err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("ValidateBoardReadTool(missing) error = %v, want missing error", err)
+	}
+	path := filepath.Join(ws, BoardReadToolPath)
+	writeArtifact(t, path, agentBoardReadTool)
+	if err := ValidateBoardReadTool(ws); err != nil {
+		t.Fatalf("ValidateBoardReadTool(managed) error: %v", err)
+	}
+	writeArtifact(t, path, agentBoardReadTool+"\n// local edit\n")
+	if err := ValidateBoardReadTool(ws); err == nil || !strings.Contains(err.Error(), "not the Acolyte board_read tool") {
+		t.Fatalf("ValidateBoardReadTool(modified) error = %v, want modified-tool error", err)
+	}
+}
+
 func TestBoardReadToolStopsFlagParsing(t *testing.T) {
 	if !strings.Contains(agentBoardReadTool, `"--", post`) {
 		t.Error("board_read does not terminate flags before the post id")

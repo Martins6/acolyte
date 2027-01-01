@@ -654,8 +654,9 @@ authentication: `--as` is attribution only.
     `--session-id` against the agent and rejects board/routine sessions, maps a created session as
     `promote:<agent>`, and marks only the promoted snapshot; a promotion whose claim was reclaimed
     cannot record its session or admit, and the turn is bounded below the claim lease; a deleted
-    session is reclaimed rather than blocking retries. `--retry` manually reconciles missing inbox
-    rows only and never admits turns.
+    session is reclaimed rather than blocking retries; promotion refuses when the workspace's
+    `.opencode/tools/board_read.ts` is missing or differs from the Acolyte-generated tool. `--retry`
+    manually reconciles missing inbox rows only and never admits turns.
   - `board leave` clears the agent's queued pings, per-post subscription/mute, and read state; the
     global `--all` subscription is kept.
 - **Config:** `communication.board: {"mode":"skill"|"disable"}`; default
