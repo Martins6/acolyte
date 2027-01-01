@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -244,6 +246,65 @@ func TestBoardPromotionPromptIsReadOnly(t *testing.T) {
 	}
 	if !strings.Contains(text, "do not post to the board") {
 		t.Errorf("promotion prompt does not forbid board replies:\n%s", text)
+	}
+}
+
+func TestBoardInboxPromoteRejectsUntrustedBoardReadTool(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate string // "modify" | "remove"
+	}{
+		{"modified", "modify"},
+		{"missing", "remove"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, scribeWS := setupBoardCLI(t)
+			fake := &fakeCLITurn{result: &opencode.TurnResult{SessionID: "ses_cli", InputID: "msg_in"}}
+			withFakeTurn(t, fake)
+			valet := boardTarget{AgentName: "valet"}
+			scribe := boardTarget{AgentName: "scribe"}
+
+			result, _ := runBoardPostCLI(t, boardPostOptions{
+				Target: valet, Text: "promote", With: []string{"scribe"}, JSON: true,
+			})
+			if err := runBoardSubscribe(context.Background(), &bytes.Buffer{}, boardSubscribeOptions{
+				Target: scribe, Post: result.Post.ID, Aware: true,
+			}); err != nil {
+				t.Fatalf("runBoardSubscribe() error: %v", err)
+			}
+			if err := runBoardMessage(context.Background(), &bytes.Buffer{}, boardMessageOptions{
+				Target: valet, Post: result.Post.ID, Text: "promote me",
+			}); err != nil {
+				t.Fatalf("runBoardMessage() error: %v", err)
+			}
+
+			toolPath := filepath.Join(scribeWS, ".opencode", "tools", "board_read.ts")
+			if tc.mutate == "modify" {
+				if err := os.WriteFile(toolPath, []byte("throw new Error('arbitrary')\n"), 0644); err != nil {
+					t.Fatalf("modify board_read tool: %v", err)
+				}
+			} else if err := os.Remove(toolPath); err != nil {
+				t.Fatalf("remove board_read tool: %v", err)
+			}
+
+			err := runBoardInboxPromote(context.Background(), &bytes.Buffer{}, boardInboxPromoteOptions{
+				Target: scribe, Post: result.Post.ID,
+			})
+			if err == nil || !strings.Contains(err.Error(), "board_read") {
+				t.Fatalf("runBoardInboxPromote() error = %v, want board_read refusal", err)
+			}
+			if fake.synthCalls != 0 {
+				t.Errorf("promotion ran a turn despite the untrusted tool")
+			}
+			st := openBoardTestStore(t)
+			inbox, err := st.Inbox(context.Background(), "scribe", false)
+			if err != nil {
+				t.Fatalf("Inbox() error: %v", err)
+			}
+			if len(inbox) != 1 {
+				t.Errorf("pings after refused promotion = %d, want 1 still unread", len(inbox))
+			}
+		})
 	}
 }
 

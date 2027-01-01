@@ -14,6 +14,7 @@ import (
 	"github.com/martins6/acolyte/internal/opencode"
 	"github.com/martins6/acolyte/internal/registry"
 	"github.com/martins6/acolyte/internal/storepool"
+	"github.com/martins6/acolyte/internal/workspace"
 	"github.com/spf13/cobra"
 )
 
@@ -299,6 +300,9 @@ func runBoardInboxPromote(ctx context.Context, w io.Writer, opts boardInboxPromo
 	agent, err := reg.GetByName(actor.ID)
 	if err != nil {
 		return fmt.Errorf("board: agent %q is not registered", actor.ID)
+	}
+	if err := workspace.ValidateBoardReadTool(agent.Workspace); err != nil {
+		return err
 	}
 	pool := storepool.New()
 	defer pool.CloseAll()

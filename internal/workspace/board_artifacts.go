@@ -282,6 +282,24 @@ func planSkill(workspace string, enabled bool) (ArtifactChange, error) {
 	return ArtifactChange{Path: BoardSkillPath, Before: before, After: BoardSkillContent, Action: "update"}, nil
 }
 
+// ValidateBoardReadTool verifies the workspace's board_read tool is the
+// Acolyte-generated implementation. Promotion runs under deny-by-default
+// permissions that allow only this tool, so a missing or modified file must
+// refuse the promotion instead of allowing arbitrary code.
+func ValidateBoardReadTool(workspace string) error {
+	content, exists, err := readArtifact(workspace, BoardReadToolPath)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("workspace: %s is missing; refusing promotion (restore it or re-run `acolyte new`)", BoardReadToolPath)
+	}
+	if content != agentBoardReadTool {
+		return fmt.Errorf("workspace: %s is not the Acolyte board_read tool; refusing promotion", BoardReadToolPath)
+	}
+	return nil
+}
+
 // planLegacyBoardReplyTool removes the exact board_reply tool earlier releases
 // scaffolded. Locally modified copies are left untouched.
 func planLegacyBoardReplyTool(workspace string) (ArtifactChange, error) {
