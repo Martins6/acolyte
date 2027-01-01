@@ -655,7 +655,11 @@ authentication: `--as` is attribution only.
   markers. Marker blocks preserve surrounding content, and a locally edited managed skill is never
   overwritten or deleted (the operation fails instead). On adoption the stored mode wins over the
   requested one, so artifacts and the setting stay consistent. `disable` is unaware only: invites
-  and pings still work. `board_read` remains scaffolded only for explicit manual promotion.
+  and pings still work. `board_read` remains scaffolded only for explicit manual promotion. Board
+  artifact planning also migrates older workspaces: prior Acolyte-generated board skills are
+  updated or deleted, the legacy board block in `.acolyte/HEARTBEAT.md` is removed, and an exact
+  copy of the legacy `.opencode/tools/board_reply.ts` is deleted (locally modified files are left
+  untouched or refused).
 
 ---
 

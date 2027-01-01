@@ -37,6 +37,11 @@
 - When `communication.board.mode` is `skill`, the workspace also gets
   `.agents/skills/board/SKILL.md` and marker blocks in `AGENTS.md` and
   `.acolyte/CONFIG.md`.
+- Board artifact planning also migrates older workspaces: prior Acolyte-generated
+  board skills are updated (or deleted on `disable`), the legacy board block in
+  `.acolyte/HEARTBEAT.md` is removed, and an exact copy of the legacy
+  `.opencode/tools/board_reply.ts` is deleted. Locally modified files are left
+  untouched or refused.
 - Every workspace also gets `.opencode/tools/board_read.ts` (the safe board
   read tool used by explicit manual promotion). It calls `acolyte board`
   through `execFile`, never a shell.

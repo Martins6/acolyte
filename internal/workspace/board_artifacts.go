@@ -20,7 +20,59 @@ const (
 	boardMarkerEnd   = "<!-- /acolyte:board -->"
 
 	boardSkillMarker = "<!-- acolyte:managed:board-skill -->"
+
+	legacyBoardReplyToolPath = ".opencode/tools/board_reply.ts"
 )
+
+// legacyBoardReplyToolContent is the exact board_reply tool earlier releases
+// scaffolded. Board automation is gone, so an exact match is planned for
+// deletion; any locally modified file is left untouched.
+const legacyBoardReplyToolContent = `import { tool } from "@opencode-ai/plugin"
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
+
+const execFileAsync = promisify(execFile)
+
+// A reply echoes the stored entry and any quoted text; keep the same bound as
+// board_read.
+const maxBuffer = 32 * 1024 * 1024
+
+export default tool({
+  description: "Reply to one internal board post.",
+  args: {
+    post: tool.schema.string().describe("Board post id"),
+    text: tool.schema.string().describe("Message text"),
+    reply_to: tool.schema
+      .string()
+      .optional()
+      .describe("Optional entry id, prefix, or #seq to quote"),
+  },
+  async execute({ post, text, reply_to }, context) {
+    const workspace = context.directory || process.env.ACOLYTE_WORKSPACE_PATH || process.cwd()
+    const binary = process.env.ACOLYTE_BIN || "acolyte"
+    const args = ["board", "message", "--workspace-folder", workspace]
+    if (context.sessionID) {
+      args.push("--session-id", context.sessionID)
+    }
+    if (reply_to) {
+      args.push("--reply-to", reply_to)
+    }
+    // Stop flag parsing before the model-controlled post and text; otherwise
+    // text like "--file=/etc/passwd" would be parsed as an option.
+    args.push("--json", "--", post, text)
+    try {
+      const { stdout } = await execFileAsync(binary, args, { maxBuffer })
+      return { content: (stdout || "{}").trim(), metadata: { post, workspace } }
+    } catch (error) {
+      const detail =
+        error && typeof error === "object" && "stderr" in error
+          ? String(error.stderr || "").trim()
+          : ""
+      throw new Error(detail || "acolyte board_reply failed")
+    }
+  },
+})
+`
 
 var boardAgentsBlock = strings.Join([]string{
 	boardMarkerStart,
@@ -168,6 +220,14 @@ func PlanBoardArtifacts(workspace string, enabled bool) ([]ArtifactChange, error
 		changes = append(changes, skill)
 	}
 
+	legacyTool, err := planLegacyBoardReplyTool(workspace)
+	if err != nil {
+		return nil, err
+	}
+	if legacyTool.Path != "" {
+		changes = append(changes, legacyTool)
+	}
+
 	for _, item := range []struct {
 		path  string
 		block string
@@ -220,6 +280,19 @@ func planSkill(workspace string, enabled bool) (ArtifactChange, error) {
 		return ArtifactChange{}, nil
 	}
 	return ArtifactChange{Path: BoardSkillPath, Before: before, After: BoardSkillContent, Action: "update"}, nil
+}
+
+// planLegacyBoardReplyTool removes the exact board_reply tool earlier releases
+// scaffolded. Locally modified copies are left untouched.
+func planLegacyBoardReplyTool(workspace string) (ArtifactChange, error) {
+	before, exists, err := readArtifact(workspace, legacyBoardReplyToolPath)
+	if err != nil || !exists {
+		return ArtifactChange{}, err
+	}
+	if before != legacyBoardReplyToolContent {
+		return ArtifactChange{}, nil
+	}
+	return ArtifactChange{Path: legacyBoardReplyToolPath, Before: before, Delete: true, Action: "delete"}, nil
 }
 
 func planMarker(workspace, relative, block string, enabled bool) (ArtifactChange, error) {
