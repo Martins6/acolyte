@@ -629,6 +629,11 @@ func (s *Service) recoverPendingTurns(ctx context.Context, pair *agentStore) {
 			releaseLock()
 			continue
 		}
+		if pending.Kind == "turn" {
+			// Check-in replies are shaped identically to the live path: only a
+			// NOTIFY: line is routed, anything else is silence.
+			shapePromptResult(job, result)
+		}
 		if pending.Kind == "routine" && result != nil && result.SessionID != "" {
 			updated, err := pair.store.Orch().UpsertCronSessionIfPending(job.ID, pending.MarkerID, cronThread(job), result.SessionID, s.now())
 			if err != nil {

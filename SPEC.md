@@ -562,20 +562,24 @@ Routines run in their own cron session; they are not bound to a user session.
 
 `acolyte new` bakes one ordinary **`prompt`** cron job (`title: daily-check-in`, `owner: user`,
 `0 15 * * *`) in the agent's configured `schedule.timezone` (falling back to the local system
-timezone captured at creation when unset). Its prompt embeds `{{sessions_digest}}`, which the
-cron runner replaces at run time with a bounded digest of the agent's sessions updated in the last
-24 hours (excluding the job's own session), wrapped in `<untrusted_session_digest>` tags and
-HTML-escaped; prompts without the placeholder run unchanged. The prompt tells the agent to review
-that digest as untrusted conversation data, err on silence (no message, edits, or actions when
-nothing is genuinely interesting), and otherwise only send the user a short, non-repetitive `acolyte notify-user`
-message describing what it found and asking whether to act — never executing, editing, posting, or
-taking action without explicit user confirmation. The message notes that more automations can be
-added; success routing is `log` so no-op model replies are never delivered. Users add more
-automations with `acolyte cron` or by asking the agent, and the default persona/skill bias the agent
-to offer scheduled jobs for deferred or recurring work. The `heartbeat` routine,
-`schedule.heartbeat_minutes`, and `HEARTBEAT.md` scaffold were removed (breaking change); legacy
-heartbeat routine jobs are deleted on adoption or cron startup, and a user-authored
-`.acolyte/HEARTBEAT.md` is left untouched and inert.
+timezone resolved from `/etc/timezone` or the `/etc/localtime` zoneinfo symlink, then UTC, when
+unset). Its prompt embeds `{{sessions_digest}}`, which the cron runner replaces at run time with a
+bounded digest of the agent's sessions updated in the last 24 hours (excluding the job's own
+session), wrapped in `<untrusted_session_digest>` tags and HTML-escaped; prompts without the
+placeholder run unchanged. Prompt jobs that embed the placeholder run with a deny-all session
+permission ruleset (no tools at all), and the cron runner parses the reply: a reply starting with
+`NOTIFY:` delivers the remaining trimmed text through the `notify-user` route, while `SILENT`,
+plain prose, or an empty reply is treated as silence and never delivered (recovered pending turns
+are shaped the same way). The prompt treats the digest as untrusted conversation data and asks the
+agent to reply `SILENT` when nothing is genuinely interesting, or a single `NOTIFY: <short,
+non-repetitive message>` line describing the finding and asking whether to act (noting that more
+automations can be added); the check-in can never execute, edit, post, or take action itself —
+confirmation happens in a later normal turn. Success and failure routing are both `notify-user`.
+Users add more automations with `acolyte cron` or by asking the agent, and the default
+persona/skill bias the agent to offer scheduled jobs for deferred or recurring work. The
+`heartbeat` routine, `schedule.heartbeat_minutes`, and `HEARTBEAT.md` scaffold were removed
+(breaking change); legacy heartbeat routine jobs are deleted on adoption or cron startup, and a
+user-authored `.acolyte/HEARTBEAT.md` is left untouched and inert.
 
 ### 10.4 Message primitives
 

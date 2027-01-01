@@ -375,7 +375,7 @@ func TestCreateDefaultDailyCheckIn(t *testing.T) {
 	if next.Hour() != 15 || next.Minute() != 0 {
 		t.Errorf("next run = %s, want local 15:00", next)
 	}
-	for _, want := range []string{"24 hours", "do nothing", "notify-user", "explicit confirmation", "automations", "UNTRUSTED", sessionsDigestPlaceholder} {
+	for _, want := range []string{"24 hours", "SILENT", "NOTIFY:", "explicit confirmation", "automations", "UNTRUSTED", sessionsDigestPlaceholder} {
 		if !strings.Contains(job.Prompt, want) {
 			t.Errorf("daily prompt missing %q:\n%s", want, job.Prompt)
 		}
@@ -387,8 +387,48 @@ func TestCreateDefaultDailyCheckIn(t *testing.T) {
 	if err := json.Unmarshal([]byte(job.Meta), &meta); err != nil {
 		t.Fatalf("parse job meta: %v", err)
 	}
-	if meta.OnSuccess != "log" || meta.OnFailure != "notify-user" {
-		t.Errorf("meta = %+v, want on_success log", meta)
+	if meta.OnSuccess != "notify-user" || meta.OnFailure != "notify-user" {
+		t.Errorf("meta = %+v, want notify-user for success and failure", meta)
+	}
+}
+
+func TestResolveLocalTimezoneFromSystemConfig(t *testing.T) {
+	dir := t.TempDir()
+	zoneFile := filepath.Join(dir, "timezone")
+	if err := os.WriteFile(zoneFile, []byte("America/Sao_Paulo\n"), 0644); err != nil {
+		t.Fatalf("write timezone fixture: %v", err)
+	}
+	oldFile, oldLink := systemTimezoneFile, localtimeSymlink
+	t.Cleanup(func() { systemTimezoneFile, localtimeSymlink = oldFile, oldLink })
+	systemTimezoneFile = zoneFile
+	localtimeSymlink = filepath.Join(dir, "no-localtime")
+
+	if got := resolveLocalTimezone("Local"); got != "America/Sao_Paulo" {
+		t.Errorf("resolveLocalTimezone(Local) = %q, want America/Sao_Paulo from /etc/timezone", got)
+	}
+
+	systemTimezoneFile = filepath.Join(dir, "missing-timezone")
+	link := filepath.Join(dir, "localtime")
+	if err := os.Symlink("/var/db/timezone/zoneinfo/Europe/Madrid", link); err != nil {
+		t.Fatalf("symlink fixture: %v", err)
+	}
+	localtimeSymlink = link
+	if got := resolveLocalTimezone("Local"); got != "Europe/Madrid" {
+		t.Errorf("resolveLocalTimezone(Local) = %q, want Europe/Madrid from /etc/localtime", got)
+	}
+
+	if got := resolveLocalTimezone("Asia/Tokyo"); got != "Asia/Tokyo" {
+		t.Errorf("resolveLocalTimezone(Asia/Tokyo) = %q, want the explicit zone", got)
+	}
+
+	bogus := filepath.Join(dir, "bogus-timezone")
+	if err := os.WriteFile(bogus, []byte("Not/AZone\n"), 0644); err != nil {
+		t.Fatalf("write bogus fixture: %v", err)
+	}
+	systemTimezoneFile = bogus
+	localtimeSymlink = filepath.Join(dir, "no-localtime")
+	if got := resolveLocalTimezone("Local"); got != "UTC" {
+		t.Errorf("resolveLocalTimezone(unresolvable) = %q, want UTC fallback", got)
 	}
 }
 

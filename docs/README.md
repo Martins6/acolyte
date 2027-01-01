@@ -85,8 +85,9 @@ another agent (extract + index, and/or replay its sessions).
 
 Every new agent also gets one ordinary daily check-in prompt cron job (`daily-check-in`, `0 15 * * *`)
 whose prompt embeds `{{sessions_digest}}`: the cron runner injects a bounded digest of the last 24
-hours of the agent's sessions, and the agent errs on silence and only messages the user to ask
-before acting. Users can add more automations with `acolyte cron`.
+hours of the agent's sessions and runs the turn with all tools denied. The agent replies `SILENT`,
+or `NOTIFY: <message>` which the cron runner delivers through `notify-user` to ask before acting.
+Users can add more automations with `acolyte cron`.
 
 ### Example
 

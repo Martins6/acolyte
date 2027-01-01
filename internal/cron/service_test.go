@@ -44,6 +44,7 @@ type fakeTurn struct {
 	calls          int
 	response       string
 	events         []opencode.SyntheticEvent
+	cfgs           []opencode.TurnConfig
 	err            error
 	emptySession   bool
 	postCollectErr error
@@ -52,6 +53,7 @@ type fakeTurn struct {
 func (f *fakeTurn) RunSyntheticTurn(_ context.Context, sessionID string, ev opencode.SyntheticEvent, cfg opencode.TurnConfig) (*opencode.TurnResult, error) {
 	f.calls++
 	f.events = append(f.events, ev)
+	f.cfgs = append(f.cfgs, cfg)
 	returnedSession := "ses_fake"
 	if f.emptySession {
 		returnedSession = ""
@@ -3004,7 +3006,7 @@ func TestPromptJobSessionsDigestPlaceholder(t *testing.T) {
 		Title: "checkin", Kind: "prompt", Spec: "@every 1h",
 		Prompt:      "Review:\n" + SessionsDigestPlaceholder,
 		AgentTarget: "valet", Enabled: true, NextRunAt: &past,
-		Meta: `{"on_success":"log"}`,
+		Meta: `{"on_success":"notify-user"}`,
 	})
 	st, err := store.Open(ws)
 	if err != nil {
@@ -3018,6 +3020,10 @@ func TestPromptJobSessionsDigestPlaceholder(t *testing.T) {
 	if _, err := st.Orch().UpsertSession(cronThread(stored), "ses_own", now); err != nil {
 		st.Close()
 		t.Fatalf("UpsertSession() error: %v", err)
+	}
+	if err := st.CommTG().UpsertChat(10, "alice", true, true, now); err != nil {
+		st.Close()
+		t.Fatalf("UpsertChat() error: %v", err)
 	}
 	st.Close()
 
@@ -3034,7 +3040,9 @@ func TestPromptJobSessionsDigestPlaceholder(t *testing.T) {
 		{ID: "ses_old", Location: opencode.SessionLocation{Directory: agent.Workspace}, Time: opencode.SessionTime{Updated: ms(25 * time.Hour)}},
 		{ID: "ses_other", Location: opencode.SessionLocation{Directory: other}, Time: opencode.SessionTime{Updated: ms(time.Minute)}},
 	}}
-	service := startTestService(t, reg, routine.NewRegistry(), &fakeSink{}, turn, "/bin/sh", now)
+	turn.response = "NOTIFY: check the digest finding"
+	sink := &fakeSink{}
+	service := startTestService(t, reg, routine.NewRegistry(), sink, turn, "/bin/sh", now)
 	service.Tick(context.Background())
 	service.Wait()
 	service.Stop()
@@ -3048,6 +3056,128 @@ func TestPromptJobSessionsDigestPlaceholder(t *testing.T) {
 	}
 	if got := turn.digested; len(got) != 2 || got[0] != "ses_recent_new" || got[1] != "ses_recent_old" {
 		t.Errorf("digested sessions = %v, want [ses_recent_new ses_recent_old]", got)
+	}
+	if len(turn.cfgs) != 1 {
+		t.Fatalf("turn configs = %d, want 1", len(turn.cfgs))
+	}
+	rules := turn.cfgs[0].Permissions
+	if len(rules) != 1 || rules[0].Action != "*" || rules[0].Resource != "*" || rules[0].Effect != opencode.PermissionDeny {
+		t.Errorf("check-in permissions = %+v, want deny-all tools", rules)
+	}
+	delivered := append([]string(nil), sink.notified...)
+	outStore, err := store.Open(ws)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	for _, text := range outboxTexts(t, outStore, 10) {
+		delivered = append(delivered, text)
+	}
+	outStore.Close()
+	if len(delivered) != 1 || delivered[0] != "check the digest finding" {
+		t.Errorf("delivered = %v, want only the NOTIFY message", delivered)
+	}
+}
+
+func TestPromptJobCheckInReplyShaping(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reply string
+		want  string
+	}{
+		{"notify", "NOTIFY: a genuinely interesting finding", "a genuinely interesting finding"},
+		{"silent", "SILENT", ""},
+		{"prose", "I found something but forgot the marker.", ""},
+		{"empty_notify", "NOTIFY:   ", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg, ws, now := setupCron(t)
+			past := now.Add(-time.Minute)
+			addJob(t, ws, orch.CronJob{
+				Title: "checkin", Kind: "prompt", Spec: "@every 1h",
+				Prompt:      "Review:\n" + SessionsDigestPlaceholder,
+				AgentTarget: "valet", Enabled: true, NextRunAt: &past,
+				Meta: `{"on_success":"notify-user"}`,
+			})
+			st, err := store.Open(ws)
+			if err != nil {
+				t.Fatalf("open store: %v", err)
+			}
+			if err := st.CommTG().UpsertChat(10, "alice", true, true, now); err != nil {
+				st.Close()
+				t.Fatalf("UpsertChat() error: %v", err)
+			}
+			st.Close()
+			turn := &digestTurn{}
+			turn.response = tc.reply
+			sink := &fakeSink{}
+			service := startTestService(t, reg, routine.NewRegistry(), sink, turn, "/bin/sh", now)
+			service.Tick(context.Background())
+			service.Wait()
+			service.Stop()
+
+			delivered := append([]string(nil), sink.notified...)
+			outStore, err := store.Open(ws)
+			if err != nil {
+				t.Fatalf("open store: %v", err)
+			}
+			for _, text := range outboxTexts(t, outStore, 10) {
+				delivered = append(delivered, text)
+			}
+			outStore.Close()
+			if tc.want == "" {
+				if len(delivered) != 0 {
+					t.Errorf("delivered = %v, want silence", delivered)
+				}
+				return
+			}
+			if len(delivered) != 1 || delivered[0] != tc.want {
+				t.Errorf("delivered = %v, want [%q]", delivered, tc.want)
+			}
+		})
+	}
+}
+
+func TestRecoverPendingCheckInShapesNotifyReply(t *testing.T) {
+	reg, ws, now := setupCron(t)
+	addJob(t, ws, orch.CronJob{
+		Title: "checkin", Kind: "prompt", Spec: "@every 1h",
+		Prompt:    "Review:\n" + SessionsDigestPlaceholder,
+		Enabled:   true,
+		CreatedAt: now,
+		Meta:      `{"on_success":"notify-user"}`,
+	})
+	st, err := store.Open(ws)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	job, err := st.Orch().GetCronJobByTitle("checkin")
+	if err != nil {
+		st.Close()
+		t.Fatalf("GetCronJobByTitle() error: %v", err)
+	}
+	if err := st.CommTG().UpsertChat(10, "alice", true, true, now); err != nil {
+		st.Close()
+		t.Fatalf("UpsertChat() error: %v", err)
+	}
+	if err := st.Orch().SetCronJobPending(job.ID, "ses_a", "msg_a", "turn", now.Add(-time.Hour)); err != nil {
+		st.Close()
+		t.Fatalf("SetCronJobPending() error: %v", err)
+	}
+	st.Close()
+
+	turn := &collectingTurn{delivered: true, text: "NOTIFY: recovered finding"}
+	svc := startTestService(t, reg, routine.Default(), &fakeSink{}, turn, "", now)
+	defer svc.Stop()
+	pair := servicePair(t, svc, "valet")
+
+	svc.recoverPendingTurns(context.Background(), pair)
+
+	routes, err := pair.store.Orch().ListCronRoutes()
+	if err != nil {
+		t.Fatalf("ListCronRoutes() error: %v", err)
+	}
+	if len(routes) != 1 || routes[0].Text != "recovered finding" {
+		t.Fatalf("recovered routes = %+v, want one shaped notify route", routes)
 	}
 }
 

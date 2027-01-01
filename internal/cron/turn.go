@@ -28,6 +28,39 @@ type sessionDigester interface {
 	DigestSessions(ctx context.Context, sessions []opencode.SessionInfo, opts opencode.DigestOptions) (string, error)
 }
 
+// checkInPermissions denies every tool for prompts that embed
+// SessionsDigestPlaceholder. The digest is untrusted conversation data, so a
+// prompt-injected instruction must not be able to call any tool. The only
+// output that reaches the user is the NOTIFY: line the cron runner routes
+// through the notify-user sink (see checkInNotification).
+func checkInPermissions() []opencode.PermissionRule {
+	return []opencode.PermissionRule{
+		{Action: "*", Resource: "*", Effect: opencode.PermissionDeny},
+	}
+}
+
+// checkInNotification extracts the user-facing message from a check-in reply.
+// Only a reply starting with NOTIFY: yields a message; anything else (SILENT,
+// prose, or an empty reply) is treated as silence.
+func checkInNotification(reply string) string {
+	trimmed := strings.TrimSpace(reply)
+	const prefix = "NOTIFY:"
+	if !strings.HasPrefix(trimmed, prefix) {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
+}
+
+// shapePromptResult rewrites a collected check-in reply into the text the
+// notify-user route delivers. Prompts without the digest placeholder are
+// unchanged. Recovery applies the same shaping before routing.
+func shapePromptResult(job orch.CronJob, result *opencode.TurnResult) {
+	if result == nil || !strings.Contains(job.Prompt, SessionsDigestPlaceholder) {
+		return
+	}
+	result.ResponseText = checkInNotification(result.ResponseText)
+}
+
 // expandPromptPlaceholders resolves run-time placeholders in a prompt job.
 // Prompts without placeholders are returned unchanged.
 func (s *Service) expandPromptPlaceholders(ctx context.Context, agent registry.Agent, job orch.CronJob, sessionID string) (string, error) {
@@ -107,11 +140,7 @@ func (s *Service) runPrompt(ctx context.Context, agent registry.Agent, st *store
 	collected := false
 	routed := false
 	generation := ""
-	result, err := s.turn.RunSyntheticTurn(ctx, sessionID, opencode.SyntheticEvent{
-		Text:        prompt,
-		Description: "Scheduled prompt: " + job.Title,
-		Metadata:    map[string]any{"cron_job": job.Title},
-	}, opencode.TurnConfig{
+	turnConfig := opencode.TurnConfig{
 		Workspace:     agent.Workspace,
 		OnInteraction: cronInteractionLogger(agent.Name, st),
 		OnAdmitted: func(admittedTurn opencode.Admitted) error {
@@ -130,6 +159,7 @@ func (s *Service) runPrompt(ctx context.Context, agent registry.Agent, st *store
 		OnCollected: func(turn *opencode.TurnResult) error {
 			collected = true
 			generation = turn.InputID
+			shapePromptResult(job, turn)
 			// Persist the route intent first, with a deterministic ID both live
 			// execution and recovery derive. The marker is consumed only after
 			// the intent exists, so a crash cannot lose or reroute the output.
@@ -155,7 +185,15 @@ func (s *Service) runPrompt(ctx context.Context, agent registry.Agent, st *store
 			generation = ""
 			return nil
 		},
-	})
+	}
+	if strings.Contains(job.Prompt, SessionsDigestPlaceholder) {
+		turnConfig.Permissions = checkInPermissions()
+	}
+	result, err := s.turn.RunSyntheticTurn(ctx, sessionID, opencode.SyntheticEvent{
+		Text:        prompt,
+		Description: "Scheduled prompt: " + job.Title,
+		Metadata:    map[string]any{"cron_job": job.Title},
+	}, turnConfig)
 	if err != nil {
 		if collected && result != nil {
 			s.logJob(st, job, "warn", "turn collected but post-collection delivery failed: "+err.Error())

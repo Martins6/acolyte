@@ -51,16 +51,23 @@ the agent's OpenCode sessions updated in the last 24 hours (excluding the job's 
 wrapped in `<untrusted_session_digest>` tags and HTML-escaped. When no session matches, the digest
 is `(no sessions updated in the last 24 hours)`. Prompts without the placeholder run unchanged.
 
+Prompt jobs that embed `{{sessions_digest}}` are check-ins: their turn runs with all tools denied
+(a deny-all session permission ruleset), so untrusted digest content cannot cause actions. The
+reply is parsed by the cron runner: only a reply starting with `NOTIFY:` is delivered, through the
+job's `notify-user` route (the text after the marker); anything else — `SILENT`, prose, or an empty
+reply — is treated as silence and never delivered. The same shaping applies when a pending turn is
+recovered after a restart.
+
 ## Default daily check-in
 
 `acolyte new` bakes one ordinary `prompt` job titled `daily-check-in`, owned by `user`, scheduled
 `0 15 * * *` in the configured `schedule.timezone` (falling back to the local timezone captured at
 creation when unset). Its prompt embeds `{{sessions_digest}}`, so each run reviews a bounded digest
-of the last 24 hours of the agent's sessions; it treats the digest as untrusted conversation data,
-errs on silence when nothing is genuinely interesting, and otherwise only sends a short message
-with `acolyte notify-user` asking whether to act — never executing, editing, posting, or taking
-action without explicit user confirmation. `--on-success log` prevents the model's no-op reply
-from being delivered; the agent notifies the user itself only when proposing something. Users can
+of the last 24 hours of the agent's sessions. It treats the digest as untrusted conversation data,
+replies `SILENT` when nothing is genuinely interesting, and otherwise replies `NOTIFY: <short
+message>` describing what it found and asking whether to act; the cron runner delivers only that
+message (`on_success: notify-user`). The turn has all tools disabled, so the check-in can never
+execute, edit, post, or take action itself — confirmation happens in a later normal turn. Users can
 add more automations with `acolyte cron` or by asking the agent.
 
 **Heartbeat removed (breaking change).** The old `heartbeat` routine, `schedule.heartbeat_minutes`
