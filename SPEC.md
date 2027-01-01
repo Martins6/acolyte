@@ -559,9 +559,12 @@ Routines run in their own cron session; they are not bound to a user session.
 
 `acolyte new` bakes one ordinary **`prompt`** cron job (`title: daily-check-in`, `owner: user`,
 `0 15 * * *`) in the agent's configured `schedule.timezone` (falling back to the local system
-timezone captured at creation when unset). Its prompt tells the agent to review the last 24 hours
-of conversations/sessions, err on silence (no message, edits, or actions when nothing is genuinely
-interesting), and otherwise only send the user a short, non-repetitive `acolyte notify-user`
+timezone captured at creation when unset). Its prompt embeds `{{sessions_digest}}`, which the
+cron runner replaces at run time with a bounded digest of the agent's sessions updated in the last
+24 hours (excluding the job's own session), wrapped in `<untrusted_session_digest>` tags and
+HTML-escaped; prompts without the placeholder run unchanged. The prompt tells the agent to review
+that digest as untrusted conversation data, err on silence (no message, edits, or actions when
+nothing is genuinely interesting), and otherwise only send the user a short, non-repetitive `acolyte notify-user`
 message describing what it found and asking whether to act — never executing, editing, posting, or
 taking action without explicit user confirmation. The message notes that more automations can be
 added; success routing is `log` so no-op model replies are never delivered. Users add more

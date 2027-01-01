@@ -2978,6 +2978,79 @@ func TestStartRemovesLegacyHeartbeatRoutineJobs(t *testing.T) {
 	}
 }
 
+type digestTurn struct {
+	fakeTurn
+	sessions []opencode.SessionInfo
+	digested []string
+}
+
+func (d *digestTurn) ListSessions(context.Context) ([]opencode.SessionInfo, error) {
+	return d.sessions, nil
+}
+
+func (d *digestTurn) DigestSessions(_ context.Context, sessions []opencode.SessionInfo, _ opencode.DigestOptions) (string, error) {
+	ids := make([]string, 0, len(sessions))
+	for _, session := range sessions {
+		ids = append(ids, session.ID)
+	}
+	d.digested = ids
+	return "DIGEST:" + strings.Join(ids, ","), nil
+}
+
+func TestPromptJobSessionsDigestPlaceholder(t *testing.T) {
+	reg, ws, now := setupCron(t)
+	past := now.Add(-time.Minute)
+	addJob(t, ws, orch.CronJob{
+		Title: "checkin", Kind: "prompt", Spec: "@every 1h",
+		Prompt:      "Review:\n" + SessionsDigestPlaceholder,
+		AgentTarget: "valet", Enabled: true, NextRunAt: &past,
+		Meta: `{"on_success":"log"}`,
+	})
+	st, err := store.Open(ws)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	stored, err := st.Orch().GetCronJobByTitle("checkin")
+	if err != nil {
+		st.Close()
+		t.Fatalf("GetCronJobByTitle() error: %v", err)
+	}
+	if _, err := st.Orch().UpsertSession(cronThread(stored), "ses_own", now); err != nil {
+		st.Close()
+		t.Fatalf("UpsertSession() error: %v", err)
+	}
+	st.Close()
+
+	ms := func(d time.Duration) float64 { return float64(now.Add(-d).UnixMilli()) }
+	agent, err := reg.GetByName("valet")
+	if err != nil {
+		t.Fatalf("GetByName() error: %v", err)
+	}
+	other := filepath.Join(t.TempDir(), "other")
+	turn := &digestTurn{sessions: []opencode.SessionInfo{
+		{ID: "ses_own", Location: opencode.SessionLocation{Directory: agent.Workspace}, Time: opencode.SessionTime{Updated: ms(0)}},
+		{ID: "ses_recent_new", Location: opencode.SessionLocation{Directory: agent.Workspace}, Time: opencode.SessionTime{Updated: ms(30 * time.Minute)}},
+		{ID: "ses_recent_old", Location: opencode.SessionLocation{Directory: agent.Workspace}, Time: opencode.SessionTime{Updated: ms(time.Hour)}},
+		{ID: "ses_old", Location: opencode.SessionLocation{Directory: agent.Workspace}, Time: opencode.SessionTime{Updated: ms(25 * time.Hour)}},
+		{ID: "ses_other", Location: opencode.SessionLocation{Directory: other}, Time: opencode.SessionTime{Updated: ms(time.Minute)}},
+	}}
+	service := startTestService(t, reg, routine.NewRegistry(), &fakeSink{}, turn, "/bin/sh", now)
+	service.Tick(context.Background())
+	service.Wait()
+	service.Stop()
+
+	if len(turn.events) != 1 {
+		t.Fatalf("turn events = %d, want 1", len(turn.events))
+	}
+	want := "Review:\n<untrusted_session_digest>\nDIGEST:ses_recent_new,ses_recent_old\n</untrusted_session_digest>"
+	if got := turn.events[0].Text; got != want {
+		t.Errorf("prompt = %q, want %q", got, want)
+	}
+	if got := turn.digested; len(got) != 2 || got[0] != "ses_recent_new" || got[1] != "ses_recent_old" {
+		t.Errorf("digested sessions = %v, want [ses_recent_new ses_recent_old]", got)
+	}
+}
+
 func TestPromptJobRoutesOutputAndStoresSession(t *testing.T) {
 	reg, ws, now := setupCron(t)
 	past := now.Add(-time.Minute)

@@ -46,9 +46,9 @@ Or follow along to manually set up:
    }'
    ```
 
-   Every new agent gets one default daily check-in prompt job at 15:00: it reviews the last 24
-   hours, stays silent when nothing is interesting, and only messages you to ask before acting.
-   Add more automations with `acolyte cron` or by asking the agent.
+   Every new agent gets one default daily check-in prompt job at 15:00: it reviews a bounded digest
+   of the last 24 hours of sessions, stays silent when nothing is interesting, and only messages
+   you to ask before acting. Add more automations with `acolyte cron` or by asking the agent.
 
    Acolyte is composed of 4 plug-and-play modules:
 

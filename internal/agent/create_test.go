@@ -375,7 +375,7 @@ func TestCreateDefaultDailyCheckIn(t *testing.T) {
 	if next.Hour() != 15 || next.Minute() != 0 {
 		t.Errorf("next run = %s, want local 15:00", next)
 	}
-	for _, want := range []string{"24 hours", "do nothing", "notify-user", "explicit confirmation", "automations"} {
+	for _, want := range []string{"24 hours", "do nothing", "notify-user", "explicit confirmation", "automations", "UNTRUSTED", sessionsDigestPlaceholder} {
 		if !strings.Contains(job.Prompt, want) {
 			t.Errorf("daily prompt missing %q:\n%s", want, job.Prompt)
 		}

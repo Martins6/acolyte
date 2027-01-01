@@ -44,16 +44,24 @@ failure routing to `log` (internal); an explicit `--on-success`/`--on-failure` c
 `inbox` or `notify-user`. Routine jobs always run in `cron:<job ID>` and reject `--session-id`, even
 if a stored row carries one.
 
+## Prompt placeholders
+
+A `prompt` job may embed `{{sessions_digest}}`. The cron runner replaces it with a bounded digest of
+the agent's OpenCode sessions updated in the last 24 hours (excluding the job's own session),
+wrapped in `<untrusted_session_digest>` tags and HTML-escaped. When no session matches, the digest
+is `(no sessions updated in the last 24 hours)`. Prompts without the placeholder run unchanged.
+
 ## Default daily check-in
 
 `acolyte new` bakes one ordinary `prompt` job titled `daily-check-in`, owned by `user`, scheduled
 `0 15 * * *` in the configured `schedule.timezone` (falling back to the local timezone captured at
-creation when unset). Its prompt tells the agent to review the last 24 hours, err on silence when
-nothing is genuinely interesting, and otherwise only send a short message with `acolyte notify-user`
-asking whether to act — never executing, editing, posting, or taking action without explicit user
-confirmation. `--on-success log` prevents the model's no-op reply from being delivered; the agent
-notifies the user itself only when proposing something. Users can add more automations with
-`acolyte cron` or by asking the agent.
+creation when unset). Its prompt embeds `{{sessions_digest}}`, so each run reviews a bounded digest
+of the last 24 hours of the agent's sessions; it treats the digest as untrusted conversation data,
+errs on silence when nothing is genuinely interesting, and otherwise only sends a short message
+with `acolyte notify-user` asking whether to act — never executing, editing, posting, or taking
+action without explicit user confirmation. `--on-success log` prevents the model's no-op reply
+from being delivered; the agent notifies the user itself only when proposing something. Users can
+add more automations with `acolyte cron` or by asking the agent.
 
 **Heartbeat removed (breaking change).** The old `heartbeat` routine, `schedule.heartbeat_minutes`
 setting, `HEARTBEAT.md` scaffold, and board `args.heartbeat` block are gone. On adoption and cron
