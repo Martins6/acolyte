@@ -3,6 +3,7 @@ package workspace
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -495,9 +496,13 @@ func ApplyArtifactChanges(workspacePath string, changes []ArtifactChange) error 
 
 func applyArtifactChange(workspacePath string, change ArtifactChange) error {
 	if change.Delete {
-		return deleteArtifactNoFollow(workspacePath, change.Path)
+		return deleteArtifactNoFollow(workspacePath, change.Path, change.Before)
 	}
-	return writeArtifactNoFollow(workspacePath, change.Path, change.After)
+	if change.Action == "create" {
+		// A create must never replace a file that appeared after planning.
+		return writeArtifactNoFollow(workspacePath, change.Path, change.After, false)
+	}
+	return writeArtifactNoFollow(workspacePath, change.Path, change.After, true)
 }
 
 // RevertArtifactChanges restores the previous state of already-applied
@@ -507,25 +512,29 @@ func RevertArtifactChanges(workspacePath string, changes []ArtifactChange) error
 	for i := len(changes) - 1; i >= 0; i-- {
 		change := changes[i]
 		if change.Delete {
-			if err := writeArtifactNoFollow(workspacePath, change.Path, change.Before); err != nil {
+			if err := writeArtifactNoFollow(workspacePath, change.Path, change.Before, true); err != nil {
 				errs = append(errs, err)
 			}
 			continue
 		}
 		if change.Action == "create" && change.Before == "" {
-			if err := deleteArtifactNoFollow(workspacePath, change.Path); err != nil {
+			if err := deleteArtifactNoFollow(workspacePath, change.Path, change.After); err != nil {
 				errs = append(errs, err)
 			}
 			continue
 		}
-		if err := writeArtifactNoFollow(workspacePath, change.Path, change.Before); err != nil {
+		if err := writeArtifactNoFollow(workspacePath, change.Path, change.Before, true); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func writeArtifactNoFollow(workspace, relative, content string) error {
+// writeArtifactNoFollow writes content atomically through a temp file in the
+// destination directory. With replace set it renames over an existing file;
+// without it (create) the temp file is hard-linked into place so an existing
+// destination fails with EEXIST instead of being overwritten.
+func writeArtifactNoFollow(workspace, relative, content string, replace bool) error {
 	rel := filepath.Clean(relative)
 	if rel == "." || filepath.IsAbs(rel) || rel == ".." ||
 		strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -578,6 +587,19 @@ func writeArtifactNoFollow(workspace, relative, content string) error {
 	if err := unix.Close(fd); err != nil {
 		return fmt.Errorf("workspace: close %s: %w", relative, err)
 	}
+	if !replace {
+		if err := unix.Linkat(dirfd, tmp, dirfd, base, 0); err != nil {
+			if errors.Is(err, unix.EEXIST) {
+				return fmt.Errorf("workspace: create %s: destination already exists; refusing to overwrite", relative)
+			}
+			return fmt.Errorf("workspace: create %s: %w", relative, err)
+		}
+		cleanup = false
+		if err := unix.Unlinkat(dirfd, tmp, 0); err != nil {
+			return fmt.Errorf("workspace: remove temp for %s: %w", relative, err)
+		}
+		return nil
+	}
 	if err := unix.Renameat(dirfd, tmp, dirfd, base); err != nil {
 		return fmt.Errorf("workspace: replace %s: %w", relative, err)
 	}
@@ -585,7 +607,10 @@ func writeArtifactNoFollow(workspace, relative, content string) error {
 	return nil
 }
 
-func deleteArtifactNoFollow(workspace, relative string) error {
+// deleteArtifactNoFollow removes relative only when its current content still
+// matches expected (the content recorded in the planned change), so a file
+// edited between planning and apply is never deleted.
+func deleteArtifactNoFollow(workspace, relative, expected string) error {
 	rel := filepath.Clean(relative)
 	if rel == "." || filepath.IsAbs(rel) || rel == ".." ||
 		strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -609,6 +634,32 @@ func deleteArtifactNoFollow(workspace, relative string) error {
 		dirfd = next
 	}
 	base := parts[len(parts)-1]
+	if expected != "" {
+		fd, err := unix.Openat(dirfd, base, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("workspace: inspect %s before delete: %w", relative, err)
+		}
+		var info unix.Stat_t
+		if statErr := unix.Fstat(fd, &info); statErr != nil || info.Mode&unix.S_IFMT != unix.S_IFREG {
+			unix.Close(fd)
+			return fmt.Errorf("workspace: %s is not a regular file; refusing to delete", relative)
+		}
+		file := os.NewFile(uintptr(fd), relative)
+		raw, readErr := io.ReadAll(file)
+		closeErr := file.Close()
+		if readErr != nil {
+			return fmt.Errorf("workspace: read %s before delete: %w", relative, readErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("workspace: close %s before delete: %w", relative, closeErr)
+		}
+		if string(raw) != expected {
+			return fmt.Errorf("workspace: %s changed since planning; refusing to delete", relative)
+		}
+	}
 	if err := unix.Unlinkat(dirfd, base, 0); err != nil && !errors.Is(err, unix.ENOENT) {
 		return fmt.Errorf("workspace: delete %s: %w", relative, err)
 	}

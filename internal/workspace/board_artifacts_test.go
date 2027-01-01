@@ -425,6 +425,38 @@ func TestValidateBoardReadTool(t *testing.T) {
 	}
 }
 
+func TestApplyArtifactChangesCreateRefusesExisting(t *testing.T) {
+	ws := t.TempDir()
+	path := filepath.Join(ws, legacyHeartbeatArchivePath)
+	writeArtifact(t, path, "existing archive\n")
+	err := ApplyArtifactChanges(ws, []ArtifactChange{{
+		Path: legacyHeartbeatArchivePath, After: "new archive\n", Action: "create",
+	}})
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("ApplyArtifactChanges(create existing) error = %v, want already-exists", err)
+	}
+	raw, readErr := os.ReadFile(path)
+	if readErr != nil || string(raw) != "existing archive\n" {
+		t.Errorf("existing archive = %q, %v; want untouched", raw, readErr)
+	}
+}
+
+func TestApplyArtifactChangesDeleteRefusesChangedSource(t *testing.T) {
+	ws := t.TempDir()
+	path := filepath.Join(ws, legacyHeartbeatPath)
+	writeArtifact(t, path, "edited after planning\n")
+	err := ApplyArtifactChanges(ws, []ArtifactChange{{
+		Path: legacyHeartbeatPath, Before: "planned content\n", Delete: true, Action: "delete",
+	}})
+	if err == nil || !strings.Contains(err.Error(), "changed since planning") {
+		t.Fatalf("ApplyArtifactChanges(delete changed) error = %v, want changed-since-planning", err)
+	}
+	raw, readErr := os.ReadFile(path)
+	if readErr != nil || string(raw) != "edited after planning\n" {
+		t.Errorf("source = %q, %v; want untouched", raw, readErr)
+	}
+}
+
 func TestBoardReadToolStopsFlagParsing(t *testing.T) {
 	if !strings.Contains(agentBoardReadTool, `"--", post`) {
 		t.Error("board_read does not terminate flags before the post id")
