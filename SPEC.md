@@ -579,7 +579,9 @@ Users add more automations with `acolyte cron` or by asking the agent, and the d
 persona/skill bias the agent to offer scheduled jobs for deferred or recurring work. The
 `heartbeat` routine, `schedule.heartbeat_minutes`, and `HEARTBEAT.md` scaffold were removed
 (breaking change); legacy heartbeat routine jobs are deleted on adoption or cron startup, and a
-user-authored `.acolyte/HEARTBEAT.md` is left untouched and inert.
+legacy `.acolyte/HEARTBEAT.md` is migrated to `.acolyte/archive/HEARTBEAT.md` (board block
+stripped, outside the `.acolyte/*.md` instruction glob), so old notes are preserved but never
+loaded into turns.
 
 ### 10.4 Message primitives
 
@@ -670,9 +672,11 @@ authentication: `--as` is attribution only.
   requested one, so artifacts and the setting stay consistent. `disable` is unaware only: invites
   and pings still work. `board_read` remains scaffolded only for explicit manual promotion. Board
   artifact planning also migrates older workspaces: prior Acolyte-generated board skills are
-  updated or deleted, the legacy board block in `.acolyte/HEARTBEAT.md` is removed, and an exact
-  copy of the legacy `.opencode/tools/board_reply.ts` is deleted (locally modified files are left
-  untouched or refused).
+  updated or deleted, a legacy `.acolyte/HEARTBEAT.md` is moved to `.acolyte/archive/HEARTBEAT.md`
+  with its board block stripped (outside the `.acolyte/*.md` instruction glob; an existing archive
+  with different content is never overwritten), and an exact copy of the legacy
+  `.opencode/tools/board_reply.ts` is deleted (locally modified files are left untouched or
+  refused).
 
 ---
 
@@ -967,8 +971,8 @@ notify-user`** = user-only, never agent, never session (v0 `notify`) (§10.4).
     every run records `mem_dreams` with the changed paths (§6.3).
 26. **Heartbeat is removed**: no `heartbeat` routine, `schedule.heartbeat_minutes` setting,
     `HEARTBEAT.md` scaffold, or board `args.heartbeat` block remains. Legacy heartbeat routine jobs
-    are deleted on adoption or cron startup; a user-authored `.acolyte/HEARTBEAT.md` is left
-    untouched and inert (§10.3).
+    are deleted on adoption or cron startup; a legacy `.acolyte/HEARTBEAT.md` is migrated to
+    `.acolyte/archive/HEARTBEAT.md` (outside the `.acolyte/*.md` instruction glob) (§10.3).
 27. **The OpenCode V2 contract is pinned** to `2.2.7`: the release's `/openapi.json` is vendored
     under `internal/opencode/contract/`, guarded by a hash + path/schema contract test, and CI
     installs the same version (§5.1, `docs/opencode/v2-contract.md`).

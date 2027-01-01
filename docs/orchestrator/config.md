@@ -71,8 +71,9 @@ Guarantees:
   `next_run_at`.
 - **Heartbeat removed (breaking change).** `schedule.heartbeat_minutes` and
   `communication.board.args.heartbeat` are no longer accepted (`unknown field`). Legacy heartbeat
-  routine jobs are deleted on adoption or cron service startup; a user-authored
-  `.acolyte/HEARTBEAT.md` is left untouched and inert.
+  routine jobs are deleted on adoption or cron service startup; a legacy
+  `.acolyte/HEARTBEAT.md` is migrated to `.acolyte/archive/HEARTBEAT.md` (outside the
+  `.acolyte/*.md` instruction glob), so old notes are preserved but never loaded into turns.
 - **Capability titles are not trusted.** Cron titles are not reserved: `set` verifies that an
   existing `dream` job has the expected owner, kind, and routine before touching it,
   and refuses (naming the job) to delete or rewrite a user job that merely shares the title. The

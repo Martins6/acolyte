@@ -496,8 +496,12 @@ func TestCreateCleansLegacyHeartbeatJobAndKeepsNotes(t *testing.T) {
 	if _, err := st.Orch().GetCronJobByTitle("heartbeat"); err == nil {
 		t.Fatal("legacy heartbeat job still exists after adoption")
 	}
-	if raw, err := os.ReadFile(notesPath); err != nil || string(raw) != "# my own notes\n" {
-		t.Errorf("HEARTBEAT.md = %q, %v; want user notes untouched", raw, err)
+	if _, err := os.Stat(notesPath); !os.IsNotExist(err) {
+		t.Errorf("legacy HEARTBEAT.md still in place: %v", err)
+	}
+	archivePath := filepath.Join(ws, ".acolyte", "archive", "HEARTBEAT.md")
+	if raw, err := os.ReadFile(archivePath); err != nil || string(raw) != "# my own notes\n" {
+		t.Errorf("archived HEARTBEAT.md = %q, %v; want user notes preserved", raw, err)
 	}
 }
 
@@ -565,13 +569,16 @@ func TestCreateAdoptCleansLegacyBoardArtifactsWhenDisabled(t *testing.T) {
 	if _, err := Create(context.Background(), CreateOptions{Name: "valet", Workspace: ws, Config: cfg}); err != nil {
 		t.Fatalf("Create(adopt) error: %v", err)
 	}
-	raw, err := os.ReadFile(heartbeatPath)
+	if _, err := os.Stat(heartbeatPath); !os.IsNotExist(err) {
+		t.Errorf("legacy HEARTBEAT.md still in place: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(ws, ".acolyte", "archive", "HEARTBEAT.md"))
 	if err != nil {
-		t.Fatalf("read HEARTBEAT.md: %v", err)
+		t.Fatalf("read archived HEARTBEAT.md: %v", err)
 	}
 	got := string(raw)
 	if strings.Contains(got, "acolyte:board") || strings.Contains(got, "Board inbox") {
-		t.Errorf("legacy board block not removed: %q", got)
+		t.Errorf("legacy board block not removed from archive: %q", got)
 	}
 	if !strings.Contains(got, "keep me") {
 		t.Errorf("user heartbeat content lost: %q", got)

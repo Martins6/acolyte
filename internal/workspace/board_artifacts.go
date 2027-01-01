@@ -3,6 +3,7 @@ package workspace
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,9 @@ const (
 	boardSkillMarker = "<!-- acolyte:managed:board-skill -->"
 
 	legacyBoardReplyToolPath = ".opencode/tools/board_reply.ts"
+
+	legacyHeartbeatPath        = ".acolyte/HEARTBEAT.md"
+	legacyHeartbeatArchivePath = ".acolyte/archive/HEARTBEAT.md"
 )
 
 // legacyBoardReplyToolContent is the exact board_reply tool earlier releases
@@ -205,6 +209,10 @@ type ArtifactChange struct {
 	After  string `json:"after,omitempty"`
 	Delete bool   `json:"delete,omitempty"`
 	Action string `json:"action"` // create | update | delete
+	// VerifyPath and VerifyContent, when set on a delete, require that file to
+	// still match the planned content before the deletion runs.
+	VerifyPath    string `json:"-"`
+	VerifyContent string `json:"-"`
 }
 
 // PlanBoardArtifacts plans the opt-in board files. It returns only real
@@ -235,9 +243,6 @@ func PlanBoardArtifacts(workspace string, enabled bool) ([]ArtifactChange, error
 	}{
 		{"AGENTS.md", boardAgentsBlock, enabled},
 		{".acolyte/CONFIG.md", boardConfigBlock, enabled},
-		// The legacy board heartbeat block is removed on every plan so
-		// upgrades clean it up while preserving surrounding user content.
-		{".acolyte/HEARTBEAT.md", "", false},
 	} {
 		change, err := planMarker(workspace, item.path, item.block, item.on)
 		if err != nil {
@@ -247,6 +252,59 @@ func PlanBoardArtifacts(workspace string, enabled bool) ([]ArtifactChange, error
 			changes = append(changes, change)
 		}
 	}
+
+	heartbeat, err := planLegacyHeartbeat(workspace)
+	if err != nil {
+		return nil, err
+	}
+	changes = append(changes, heartbeat...)
+	return changes, nil
+}
+
+// planLegacyHeartbeat moves a legacy .acolyte/HEARTBEAT.md into
+// .acolyte/archive/HEARTBEAT.md on every plan. The legacy board block is
+// stripped from the preserved copy, and moving the file out of .acolyte/
+// keeps it out of the `.acolyte/*.md` OpenCode instruction glob so old
+// heartbeat notes never load into ordinary turns. An existing archive with
+// different content is never overwritten.
+func planLegacyHeartbeat(workspace string) ([]ArtifactChange, error) {
+	before, exists, err := readArtifact(workspace, legacyHeartbeatPath)
+	if err != nil || !exists {
+		return nil, err
+	}
+	content := before
+	if strings.Contains(before, boardMarkerStart) || strings.Contains(before, boardMarkerEnd) {
+		content, err = removeMarkerBlock(before)
+		if err != nil {
+			return nil, fmt.Errorf("workspace: %s: %w", legacyHeartbeatPath, err)
+		}
+	}
+	var changes []ArtifactChange
+	preserve := strings.TrimSpace(content) != ""
+	if preserve {
+		archived, archiveExists, err := readArtifact(workspace, legacyHeartbeatArchivePath)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case !archiveExists:
+			changes = append(changes, ArtifactChange{
+				Path: legacyHeartbeatArchivePath, After: content, Action: "create",
+			})
+		case archived != content:
+			return nil, fmt.Errorf("workspace: %s already exists; refusing to overwrite it with %s", legacyHeartbeatArchivePath, legacyHeartbeatPath)
+		}
+	}
+	del := ArtifactChange{
+		Path: legacyHeartbeatPath, Before: before, Delete: true, Action: "delete",
+	}
+	if preserve {
+		// The legacy file may only be dropped when the archive still holds the
+		// planned notes; an archive edited after planning blocks the delete.
+		del.VerifyPath = legacyHeartbeatArchivePath
+		del.VerifyContent = content
+	}
+	changes = append(changes, del)
 	return changes, nil
 }
 
@@ -450,9 +508,22 @@ func ApplyArtifactChanges(workspacePath string, changes []ArtifactChange) error 
 
 func applyArtifactChange(workspacePath string, change ArtifactChange) error {
 	if change.Delete {
-		return deleteArtifactNoFollow(workspacePath, change.Path)
+		if change.VerifyPath != "" {
+			current, exists, err := readArtifact(workspacePath, change.VerifyPath)
+			if err != nil {
+				return err
+			}
+			if !exists || current != change.VerifyContent {
+				return fmt.Errorf("workspace: %s changed since planning; refusing to delete %s", change.VerifyPath, change.Path)
+			}
+		}
+		return deleteArtifactNoFollow(workspacePath, change.Path, change.Before)
 	}
-	return writeArtifactNoFollow(workspacePath, change.Path, change.After)
+	if change.Action == "create" {
+		// A create must never replace a file that appeared after planning.
+		return writeArtifactNoFollow(workspacePath, change.Path, change.After, false)
+	}
+	return writeArtifactNoFollow(workspacePath, change.Path, change.After, true)
 }
 
 // RevertArtifactChanges restores the previous state of already-applied
@@ -462,25 +533,29 @@ func RevertArtifactChanges(workspacePath string, changes []ArtifactChange) error
 	for i := len(changes) - 1; i >= 0; i-- {
 		change := changes[i]
 		if change.Delete {
-			if err := writeArtifactNoFollow(workspacePath, change.Path, change.Before); err != nil {
+			if err := writeArtifactNoFollow(workspacePath, change.Path, change.Before, true); err != nil {
 				errs = append(errs, err)
 			}
 			continue
 		}
 		if change.Action == "create" && change.Before == "" {
-			if err := deleteArtifactNoFollow(workspacePath, change.Path); err != nil {
+			if err := deleteArtifactNoFollow(workspacePath, change.Path, change.After); err != nil {
 				errs = append(errs, err)
 			}
 			continue
 		}
-		if err := writeArtifactNoFollow(workspacePath, change.Path, change.Before); err != nil {
+		if err := writeArtifactNoFollow(workspacePath, change.Path, change.Before, true); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func writeArtifactNoFollow(workspace, relative, content string) error {
+// writeArtifactNoFollow writes content atomically through a temp file in the
+// destination directory. With replace set it renames over an existing file;
+// without it (create) the temp file is hard-linked into place so an existing
+// destination fails with EEXIST instead of being overwritten.
+func writeArtifactNoFollow(workspace, relative, content string, replace bool) error {
 	rel := filepath.Clean(relative)
 	if rel == "." || filepath.IsAbs(rel) || rel == ".." ||
 		strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -533,6 +608,19 @@ func writeArtifactNoFollow(workspace, relative, content string) error {
 	if err := unix.Close(fd); err != nil {
 		return fmt.Errorf("workspace: close %s: %w", relative, err)
 	}
+	if !replace {
+		if err := unix.Linkat(dirfd, tmp, dirfd, base, 0); err != nil {
+			if errors.Is(err, unix.EEXIST) {
+				return fmt.Errorf("workspace: create %s: destination already exists; refusing to overwrite", relative)
+			}
+			return fmt.Errorf("workspace: create %s: %w", relative, err)
+		}
+		cleanup = false
+		if err := unix.Unlinkat(dirfd, tmp, 0); err != nil {
+			return fmt.Errorf("workspace: remove temp for %s: %w", relative, err)
+		}
+		return nil
+	}
 	if err := unix.Renameat(dirfd, tmp, dirfd, base); err != nil {
 		return fmt.Errorf("workspace: replace %s: %w", relative, err)
 	}
@@ -540,7 +628,10 @@ func writeArtifactNoFollow(workspace, relative, content string) error {
 	return nil
 }
 
-func deleteArtifactNoFollow(workspace, relative string) error {
+// deleteArtifactNoFollow removes relative only when its current content still
+// matches expected (the content recorded in the planned change, including the
+// empty string), so a file edited between planning and apply is never deleted.
+func deleteArtifactNoFollow(workspace, relative, expected string) error {
 	rel := filepath.Clean(relative)
 	if rel == "." || filepath.IsAbs(rel) || rel == ".." ||
 		strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -564,8 +655,53 @@ func deleteArtifactNoFollow(workspace, relative string) error {
 		dirfd = next
 	}
 	base := parts[len(parts)-1]
-	if err := unix.Unlinkat(dirfd, base, 0); err != nil && !errors.Is(err, unix.ENOENT) {
-		return fmt.Errorf("workspace: delete %s: %w", relative, err)
+	// Move the entry aside atomically first so the content check and the
+	// removal act on the same inode; anything created at the original path
+	// afterwards is never touched.
+	tmp := fmt.Sprintf(".acolyte-del-%d-%d", os.Getpid(), time.Now().UnixNano())
+	if err := unix.Renameat(dirfd, base, dirfd, tmp); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return fmt.Errorf("workspace: stage %s for delete: %w", relative, err)
+	}
+	restore := func() error {
+		// Restore without replacing: if something new now occupies the
+		// original path, keep the staged copy and report the conflict.
+		if err := unix.Linkat(dirfd, tmp, dirfd, base, 0); err != nil {
+			if errors.Is(err, unix.EEXIST) {
+				return fmt.Errorf("workspace: restore %s after refused delete: destination exists; staged copy left at %s", relative, tmp)
+			}
+			return fmt.Errorf("workspace: restore %s after refused delete: %w", relative, err)
+		}
+		if err := unix.Unlinkat(dirfd, tmp, 0); err != nil {
+			return fmt.Errorf("workspace: restore %s: remove staged copy %s: %w", relative, tmp, err)
+		}
+		return nil
+	}
+	fd, err := unix.Openat(dirfd, tmp, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return errors.Join(fmt.Errorf("workspace: inspect %s before delete: %w", relative, err), restore())
+	}
+	var info unix.Stat_t
+	if statErr := unix.Fstat(fd, &info); statErr != nil || info.Mode&unix.S_IFMT != unix.S_IFREG {
+		unix.Close(fd)
+		return errors.Join(fmt.Errorf("workspace: %s is not a regular file; refusing to delete", relative), restore())
+	}
+	file := os.NewFile(uintptr(fd), relative)
+	raw, readErr := io.ReadAll(file)
+	closeErr := file.Close()
+	if readErr != nil {
+		return errors.Join(fmt.Errorf("workspace: read %s before delete: %w", relative, readErr), restore())
+	}
+	if closeErr != nil {
+		return errors.Join(fmt.Errorf("workspace: close %s before delete: %w", relative, closeErr), restore())
+	}
+	if string(raw) != expected {
+		return errors.Join(fmt.Errorf("workspace: %s changed since planning; refusing to delete", relative), restore())
+	}
+	if err := unix.Unlinkat(dirfd, tmp, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+		return errors.Join(fmt.Errorf("workspace: delete %s: %w", relative, err), restore())
 	}
 	return nil
 }

@@ -36,9 +36,10 @@
 - When `communication.board.mode` is `skill`, the workspace also gets
   `.agents/skills/board/SKILL.md` and marker blocks in `AGENTS.md` and
   `.acolyte/CONFIG.md`.
-- A legacy user-authored `.acolyte/HEARTBEAT.md` is left untouched and inert; it is no longer
-  scaffolded or read by any routine. Any legacy board block inside it is removed by the board
-  artifacts migration.
+- A legacy `.acolyte/HEARTBEAT.md` is migrated by board artifact planning to
+  `.acolyte/archive/HEARTBEAT.md` (with any legacy board block stripped). The archive sits outside
+  the `.acolyte/*.md` OpenCode instruction glob, so old heartbeat notes stay preserved but never
+  load into turns. An existing archive with different content is never overwritten.
 - Board artifact planning also migrates older workspaces: prior Acolyte-generated
   board skills are updated (or deleted on `disable`), and an exact copy of the legacy
   `.opencode/tools/board_reply.ts` is deleted. Locally modified files are left

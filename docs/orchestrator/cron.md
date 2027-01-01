@@ -72,8 +72,10 @@ add more automations with `acolyte cron` or by asking the agent.
 
 **Heartbeat removed (breaking change).** The old `heartbeat` routine, `schedule.heartbeat_minutes`
 setting, `HEARTBEAT.md` scaffold, and board `args.heartbeat` block are gone. On adoption and cron
-service startup, leftover `kind=routine` jobs with `routine=heartbeat` are deleted. A user-authored
-`.acolyte/HEARTBEAT.md` is left untouched and inert.
+service startup, leftover `kind=routine` jobs with `routine=heartbeat` are deleted. A legacy
+`.acolyte/HEARTBEAT.md` is migrated to `.acolyte/archive/HEARTBEAT.md` (board block stripped,
+outside the `.acolyte/*.md` instruction glob), so old notes are preserved but never loaded into
+turns.
 
 ## CLI
 ```bash
