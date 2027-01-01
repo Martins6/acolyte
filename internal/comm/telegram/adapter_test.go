@@ -218,7 +218,7 @@ func TestHandleUpdateDeniesUnknownUser(t *testing.T) {
 	update := &models.Update{ID: 101, Message: &models.Message{
 		ID:   8,
 		From: &models.User{ID: 43, Username: "bob"},
-		Chat: models.Chat{ID: 11},
+		Chat: models.Chat{ID: 11, Type: models.ChatTypePrivate},
 		Text: "hello",
 	}}
 	adapter.handleUpdate(context.Background(), nil, update)

@@ -100,6 +100,9 @@ type Adapter struct {
 	// Start. It is used to tell `/command@bot` mentions aimed at this bot from
 	// mentions of another bot in the same chat.
 	username string
+	// botID is this bot's own user id, resolved on Start with username. A
+	// reply to one of its messages counts as addressing it in a group chat.
+	botID int64
 
 	api  API
 	bot  *bot.Bot
@@ -216,14 +219,28 @@ func (a *Adapter) Start(ctx context.Context, sink comm.InboundSink) error {
 	a.api = b
 	a.bot = b
 	// The bot's own username scopes `/command@bot` mentions. A failed lookup
-	// is not fatal: addressed commands are then treated as ordinary text.
+	// is not fatal by itself: addressed commands are then treated as ordinary
+	// text. It is fatal in mentions group mode, where the identity is the only
+	// way to tell an addressed group message from chatter (see below).
+	var identityErr error
 	identityCtx, identityCancel := context.WithTimeout(ctx, commandRegistrationTimeout)
 	if me, err := a.api.GetMe(identityCtx); err != nil {
+		identityErr = err
 		log.Printf("telegram: resolve bot username for %s: %v", a.agent.Name, media.RedactToken(err, a.token))
 	} else if me != nil {
 		a.username = normalizeUsername(me.Username)
+		a.botID = me.ID
 	}
 	identityCancel()
+	// Mentions admission recognizes messages only by this bot's own username.
+	// Starting without it would silently drop every addressed group message, so
+	// refuse instead; the daemon's refresh retries the adapter.
+	if a.username == "" && a.groupMode() == groupModeMentions {
+		if identityErr != nil {
+			return fmt.Errorf("telegram: resolve bot identity for mentions group mode: %w", media.RedactToken(identityErr, a.token))
+		}
+		return fmt.Errorf("telegram: bot identity is unresolved for mentions group mode")
+	}
 	// The command menu is a convenience for users; a registration failure
 	// must never stop the adapter.
 	commandsCtx, commandsCancel := context.WithTimeout(ctx, commandRegistrationTimeout)
