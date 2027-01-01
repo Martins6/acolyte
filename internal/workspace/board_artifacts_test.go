@@ -41,6 +41,11 @@ func TestPlanBoardArtifacts(t *testing.T) {
 	if !strings.Contains(string(skill), "name: board") {
 		t.Errorf("skill = %q", skill)
 	}
+	for _, forbidden := range []string{"board automate", "automation", "heartbeat"} {
+		if strings.Contains(string(skill), forbidden) {
+			t.Errorf("skill still mentions %q:\n%s", forbidden, skill)
+		}
+	}
 	agents, _ := os.ReadFile(filepath.Join(ws, "AGENTS.md"))
 	if !strings.Contains(string(agents), "acolyte:board") || !strings.Contains(string(agents), "existing") {
 		t.Errorf("AGENTS.md = %q", agents)
@@ -75,7 +80,11 @@ func TestPlanBoardArtifacts(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(ws, BoardSkillPath)); !os.IsNotExist(err) {
 		t.Errorf("skill still exists: %v", err)
 	}
-	for _, relative := range []string{"AGENTS.md", ".acolyte/CONFIG.md", ".acolyte/HEARTBEAT.md"} {
+	heartbeat, _ = os.ReadFile(filepath.Join(ws, ".acolyte", "HEARTBEAT.md"))
+	if strings.Contains(string(heartbeat), "acolyte:board") || !strings.Contains(string(heartbeat), "existing") {
+		t.Errorf("HEARTBEAT.md changed: %q", heartbeat)
+	}
+	for _, relative := range []string{"AGENTS.md", ".acolyte/CONFIG.md"} {
 		raw, err := os.ReadFile(filepath.Join(ws, relative))
 		if err != nil {
 			t.Fatalf("read %s: %v", relative, err)
@@ -205,40 +214,121 @@ func TestPlanBoardArtifactsRefusesModifiedManagedSkill(t *testing.T) {
 	}
 }
 
-func TestBoardToolsStopFlagParsingBeforeModelText(t *testing.T) {
-	if !strings.Contains(agentBoardReadTool, `"--", post`) {
-		t.Error("board_read does not terminate flags before the post id")
+func TestPlanBoardArtifactsUpdatesLegacyManagedSkill(t *testing.T) {
+	if len(legacyBoardSkillContents) == 0 {
+		t.Fatal("missing legacy board skill fixture")
 	}
-	if !strings.Contains(agentBoardReplyTool, `"--", post, text`) {
-		t.Error("board_reply does not terminate flags before the post and text")
+	ws := t.TempDir()
+	path := filepath.Join(ws, BoardSkillPath)
+	writeArtifact(t, path, legacyBoardSkillContents[0])
+
+	changes, err := PlanBoardArtifacts(ws, true)
+	if err != nil {
+		t.Fatalf("PlanBoardArtifacts() error: %v", err)
 	}
-	if strings.Contains(agentBoardReplyTool, `["board", "message", post`) {
-		t.Error("board_reply still puts the model-controlled post before flags")
+	var skill *ArtifactChange
+	for i := range changes {
+		if changes[i].Path == BoardSkillPath {
+			skill = &changes[i]
+		}
+	}
+	if skill == nil || skill.Action != "update" || skill.After != BoardSkillContent {
+		t.Fatalf("skill change = %+v, want an update to the current skill", skill)
+	}
+	if err := ApplyArtifactChanges(ws, changes); err != nil {
+		t.Fatalf("ApplyArtifactChanges() error: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read skill: %v", err)
+	}
+	if string(got) != BoardSkillContent {
+		t.Errorf("skill was not upgraded to the current content")
+	}
+	changes, err = PlanBoardArtifacts(ws, true)
+	if err != nil {
+		t.Fatalf("PlanBoardArtifacts() after upgrade error: %v", err)
+	}
+	if len(changes) != 0 {
+		t.Errorf("changes after upgrade = %+v, want none", changes)
 	}
 }
 
-func TestEnsureBoardTools(t *testing.T) {
+func TestPlanBoardArtifactsDisablesLegacyManagedSkill(t *testing.T) {
+	if len(legacyBoardSkillContents) == 0 {
+		t.Fatal("missing legacy board skill fixture")
+	}
 	ws := t.TempDir()
-	if err := EnsureBoardTools(ws); err != nil {
-		t.Fatalf("EnsureBoardTools() error: %v", err)
+	path := filepath.Join(ws, BoardSkillPath)
+	writeArtifact(t, path, legacyBoardSkillContents[0])
+
+	changes, err := PlanBoardArtifacts(ws, false)
+	if err != nil {
+		t.Fatalf("PlanBoardArtifacts(disable) error: %v", err)
 	}
-	for _, relative := range []string{BoardReadToolPath, BoardReplyToolPath} {
-		raw, err := os.ReadFile(filepath.Join(ws, relative))
+	var skill *ArtifactChange
+	for i := range changes {
+		if changes[i].Path == BoardSkillPath {
+			skill = &changes[i]
+		}
+	}
+	if skill == nil || !skill.Delete {
+		t.Fatalf("skill change = %+v, want a delete", skill)
+	}
+	if err := ApplyArtifactChanges(ws, changes); err != nil {
+		t.Fatalf("ApplyArtifactChanges() error: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("legacy managed skill still exists: %v", err)
+	}
+}
+
+func TestPlanBoardArtifactsRemovesLegacyHeartbeatBlock(t *testing.T) {
+	legacyBlock := strings.Join([]string{
+		boardMarkerStart,
+		"## Board inbox",
+		"- Check `acolyte board inbox --json` for unread pings.",
+		boardMarkerEnd,
+	}, "\n")
+	for _, enabled := range []bool{true, false} {
+		ws := t.TempDir()
+		writeArtifact(t, filepath.Join(ws, ".acolyte", "HEARTBEAT.md"),
+			"# Heartbeat\n- keep me\n\n"+legacyBlock+"\n\n- trailing\n")
+
+		changes, err := PlanBoardArtifacts(ws, enabled)
 		if err != nil {
-			t.Fatalf("read %s: %v", relative, err)
+			t.Fatalf("PlanBoardArtifacts(%v) error: %v", enabled, err)
 		}
-		if !strings.Contains(string(raw), "acolyte") {
-			t.Errorf("%s = %q", relative, raw)
+		var heartbeat *ArtifactChange
+		for i := range changes {
+			if changes[i].Path == ".acolyte/HEARTBEAT.md" {
+				heartbeat = &changes[i]
+			}
+		}
+		if heartbeat == nil || heartbeat.Action != "update" {
+			t.Fatalf("PlanBoardArtifacts(%v) heartbeat change = %+v, want an update", enabled, heartbeat)
+		}
+		if err := ApplyArtifactChanges(ws, changes); err != nil {
+			t.Fatalf("ApplyArtifactChanges() error: %v", err)
+		}
+		raw, err := os.ReadFile(filepath.Join(ws, ".acolyte", "HEARTBEAT.md"))
+		if err != nil {
+			t.Fatalf("read HEARTBEAT.md: %v", err)
+		}
+		got := string(raw)
+		if strings.Contains(got, "acolyte:board") || strings.Contains(got, "Board inbox") {
+			t.Errorf("HEARTBEAT.md still contains legacy board block: %q", got)
+		}
+		for _, keep := range []string{"keep me", "trailing"} {
+			if !strings.Contains(got, keep) {
+				t.Errorf("HEARTBEAT.md lost user content %q: %q", keep, got)
+			}
 		}
 	}
-	// Existing files are preserved.
-	path := filepath.Join(ws, BoardReadToolPath)
-	writeArtifact(t, path, "user-owned")
-	if err := EnsureBoardTools(ws); err == nil || !strings.Contains(err.Error(), "not the Acolyte board tool") {
-		t.Fatalf("EnsureBoardTools(user file) error = %v, want conflict", err)
-	}
-	raw, _ := os.ReadFile(path)
-	if string(raw) != "user-owned" {
-		t.Errorf("EnsureBoardTools overwrote user file: %q", raw)
+}
+
+func TestBoardReadToolStopsFlagParsing(t *testing.T) {
+	if !strings.Contains(agentBoardReadTool, `"--", post`) {
+		t.Error("board_read does not terminate flags before the post id")
 	}
 }

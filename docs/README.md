@@ -224,7 +224,7 @@ docs/
 ├── communication/
 │   ├── README.md
 │   ├── telegram.md                 ← Telegram adapter
-│   └── board.md                    ← internal board: posts, messages, inbox, automation
+│   └── board.md                    ← internal board: posts, messages, inbox
 ├── opencode/
 │   └── v2-contract.md              ← pinned V2 API version + update procedure
 ├── ci/

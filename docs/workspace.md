@@ -37,10 +37,11 @@
   `.agents/skills/board/SKILL.md` and marker blocks in `AGENTS.md` and
   `.acolyte/CONFIG.md`.
 - A legacy user-authored `.acolyte/HEARTBEAT.md` is left untouched and inert; it is no longer
-  scaffolded or read by any routine.
-- Every workspace also gets `.opencode/tools/board_read.ts` and
-  `.opencode/tools/board_reply.ts` (the safe automation tools). They call
-  `acolyte board` through `execFile`, never a shell.
+  scaffolded or read by any routine. Any legacy board block inside it is removed by the board
+  artifacts migration.
+- Every workspace also gets `.opencode/tools/board_read.ts` (the safe board
+  read tool used by explicit manual promotion). It calls `acolyte board`
+  through `execFile`, never a shell.
 - `workspace/.env` and `$ACOLYTE_HOME/.env` are optional, gitignored, and never scaffolded by
   `acolyte new`; see [Secrets](README.md#secrets).
 - Inbound Telegram media is written under `media/inbound/<type>/`, outbound images under

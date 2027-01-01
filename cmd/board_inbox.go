@@ -94,7 +94,7 @@ func init() {
 	boardInboxCmd.AddCommand(boardInboxReadCmd)
 	boardInboxCmd.AddCommand(boardInboxPromoteCmd)
 	boardInboxCmd.Flags().BoolVar(&boardInboxAll, "all", false, "include read and processed pings")
-	boardInboxCmd.Flags().BoolVar(&boardInboxRetry, "retry", false, "retry pending automated admissions")
+	boardInboxCmd.Flags().BoolVar(&boardInboxRetry, "retry", false, "reconcile missing inbox rows")
 	boardInboxPromoteCmd.Flags().StringVar(&boardInboxPromoteSession, "session-id", "", "optional main session for the promoted turn")
 }
 
@@ -144,28 +144,16 @@ func runBoardInbox(ctx context.Context, w io.Writer, opts boardInboxOptions) err
 
 	if opts.Retry {
 		reconciled, reconcileErr := st.ReconcileInbox(ctx, actor.ID)
-		errs := processBoardAutomationAgent(ctx, st, actor.ID)
-		result := boardAutomationErrors(errs)
 		if reconcileErr != nil {
-			result = append([]string{reconcileErr.Error()}, result...)
+			return reconcileErr
 		}
 		if opts.JSON {
-			return printBoardJSON(w, map[string]any{
-				"retried":    true,
-				"reconciled": reconciled,
-				"errors":     result,
-			})
+			return printBoardJSON(w, map[string]any{"reconciled": reconciled})
 		}
 		if reconciled > 0 {
 			fmt.Fprintf(w, "Recovered %d missing pings.\n", reconciled)
 		}
-		if len(result) == 0 {
-			fmt.Fprintln(w, "Automation retry complete.")
-		} else {
-			for _, message := range result {
-				fmt.Fprintf(w, "Warning: %s\n", message)
-			}
-		}
+		fmt.Fprintln(w, "Inbox reconciliation complete.")
 		return nil
 	}
 
@@ -249,7 +237,7 @@ func printBoardInbox(w io.Writer, items []board.InboxView) {
 		return
 	}
 	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(table, "POST\tENTRY\tAUTHOR\tMODE\tAWARE\tCREATED\tPREVIEW")
+	fmt.Fprintln(table, "POST\tENTRY\tAUTHOR\tAWARE\tCREATED\tPREVIEW")
 	for _, item := range items {
 		aware := "silent"
 		if item.Aware {
@@ -259,9 +247,9 @@ func printBoardInbox(w io.Writer, items []board.InboxView) {
 		if preview == "" && item.EntryKind == board.EntryPost {
 			preview = boardPreview(item.PostTitle, 48)
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n",
 			item.PostID, boardEntryLabel(board.Entry{Kind: item.EntryKind, Seq: item.EntrySeq}),
-			item.EntryAuthor.ID, item.Mode, aware, boardTime(item.CreatedAt), strings.TrimSpace(preview))
+			item.EntryAuthor.ID, aware, boardTime(item.CreatedAt), strings.TrimSpace(preview))
 	}
 	table.Flush()
 }
@@ -470,6 +458,24 @@ func boardPromotionAdmitted(ctx context.Context, client turnClient, sessionID, m
 		}
 	}
 	return false, truncated, nil
+}
+
+// boardPromotionPermissions keeps a promoted turn read-only on the board. The
+// session may hold private user history, so it must not be able to post that
+// history into a participant-visible post. The turn's answer goes to the user
+// channel instead; a later trusted turn can reply to the board normally.
+func boardPromotionPermissions() []opencode.PermissionRule {
+	return []opencode.PermissionRule{
+		{Action: "*", Resource: "*", Effect: opencode.PermissionDeny},
+		{Action: "board_read", Resource: "*", Effect: opencode.PermissionAllow},
+		// Some OpenCode builds namespace custom tools under "tool".
+		{Action: "tool", Resource: "board_read", Effect: opencode.PermissionAllow},
+	}
+}
+
+func isBoardSessionNotFound(err error) bool {
+	var apiErr *opencode.APIError
+	return errors.As(err, &apiErr) && apiErr.Status == 404
 }
 
 func boardPromotionMarker(token string) string {

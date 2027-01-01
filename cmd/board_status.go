@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"text/tabwriter"
 
 	"github.com/martins6/acolyte/internal/board"
 	"github.com/spf13/cobra"
@@ -12,7 +11,7 @@ import (
 
 var boardStatusCmd = &cobra.Command{
 	Use:   "status",
-	Short: "Show board subscriptions, automation, and unread pings",
+	Short: "Show board subscriptions and unread pings",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		return runBoardStatus(cmd.Context(), cmd.OutOrStdout(), boardStatusOptions{
@@ -42,9 +41,7 @@ type boardStatusInbox struct {
 type boardStatusResult struct {
 	Agent         board.Actor             `json:"agent"`
 	Subscriptions board.SubscriptionState `json:"subscriptions"`
-	Automations   []board.Automation      `json:"automations,omitempty"`
 	Inbox         boardStatusInbox        `json:"inbox"`
-	Alerts        []board.Alert           `json:"alerts,omitempty"`
 }
 
 func runBoardStatus(ctx context.Context, w io.Writer, opts boardStatusOptions) error {
@@ -61,10 +58,6 @@ func runBoardStatus(ctx context.Context, w io.Writer, opts boardStatusOptions) e
 	result := boardStatusResult{Agent: actor}
 	if actor.IsAgent() {
 		result.Subscriptions, err = st.SubscriptionState(ctx, actor.ID)
-		if err != nil {
-			return err
-		}
-		result.Automations, err = st.Automations(ctx, actor.ID)
 		if err != nil {
 			return err
 		}
@@ -86,10 +79,6 @@ func runBoardStatus(ctx context.Context, w io.Writer, opts boardStatusOptions) e
 				}
 			}
 		}
-		result.Alerts, err = st.Alerts(ctx, actor.ID)
-		if err != nil {
-			return err
-		}
 	}
 
 	if opts.JSON {
@@ -103,36 +92,9 @@ func runBoardStatus(ctx context.Context, w io.Writer, opts boardStatusOptions) e
 	} else {
 		fmt.Fprintln(w, "Mutes: —")
 	}
-	if len(result.Automations) == 0 {
-		fmt.Fprintln(w, "Automation: —")
-	} else {
-		fmt.Fprintln(w, "Automation:")
-		table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(table, "  POST\tSTATE\tTURNS\tSESSION")
-		for _, automation := range result.Automations {
-			state := "active"
-			if automation.Paused() {
-				state = "paused"
-				if automation.PauseReason != "" {
-					state += " (" + automation.PauseReason + ")"
-				}
-			}
-			fmt.Fprintf(table, "  %s\t%s\t%d\t%s\n",
-				automation.PostID, state, automation.Turns, orDash(automation.SessionID))
-		}
-		table.Flush()
-	}
 	fmt.Fprintf(w, "Inbox: %d unread (%d aware, %d silent), %d processed (%d total)\n",
 		result.Inbox.Unread, result.Inbox.UnreadAware, result.Inbox.UnreadSilent,
 		result.Inbox.Processed, result.Inbox.Total)
-	if len(result.Alerts) == 0 {
-		fmt.Fprintln(w, "Alerts: —")
-	} else {
-		fmt.Fprintf(w, "Alerts: %d\n", len(result.Alerts))
-		for _, alert := range result.Alerts {
-			fmt.Fprintf(w, "  - %s (%s)\n", sanitizeTerminal(alert.Message), alert.PostID)
-		}
-	}
 	return nil
 }
 
