@@ -75,6 +75,7 @@ another agent (extract + index, and/or replay its sessions).
 | --- | ---- | -------- | ------- | --- |
 | `communication.channels` | string[] | `telegram` | Enabled channels. | [`telegram.md`](communication/telegram.md) |
 | `communication.telegram.allowed_users` | string[] | — | Allowed Telegram users (non-secret). | [`telegram.md`](communication/telegram.md) |
+| `communication.telegram.group_mode` | string | — | Group admission policy: `all` (default) or `mentions` (only messages addressed to the bot). | [`telegram.md`](communication/telegram.md) |
 | `communication.board` | `{mode}` \| null | — | Internal board awareness: `{"mode":"skill"\|"disable"}`. Default `disable`. | [`board.md`](communication/board.md) |
 
 ### Schedule — [`orchestrator/README.md`](orchestrator/README.md)
@@ -83,8 +84,9 @@ another agent (extract + index, and/or replay its sessions).
 | `schedule.timezone` | string (IANA) | — | Timezone for cron jobs. When unset, the default daily job captures the local system timezone at creation. | [`cron.md`](orchestrator/cron.md) |
 
 Every new agent also gets one ordinary daily check-in prompt cron job (`daily-check-in`, `0 15 * * *`)
-that reviews the last 24 hours, errs on silence, and only messages the user to ask before acting.
-Users can add more automations with `acolyte cron`.
+whose prompt embeds `{{sessions_digest}}`: the cron runner injects a bounded digest of the last 24
+hours of the agent's sessions, and the agent errs on silence and only messages the user to ask
+before acting. Users can add more automations with `acolyte cron`.
 
 ### Example
 
@@ -129,6 +131,7 @@ does not own:
 | `engine.agent` | `build`, `plan`, or a defined agent id | `opencode.jsonc` `"default_agent"` (no prompts are invented) |
 | `communication.channels` | JSON array (v0: `telegram` only; `[]` disables) | `comm_tg_settings.channels` |
 | `communication.telegram.allowed_users` | JSON array or comma-separated | normalized to a deduped JSON array |
+| `communication.telegram.group_mode` | `all` or `mentions` | `comm_tg_settings.telegram.group_mode`; default `all` |
 | `communication.board` | `{"mode":"skill"\|"disable"}` or `null` | `orch_settings` + board skill/AGENTS/CONFIG artifacts |
 | `schedule.timezone` | IANA name | `orch_settings` + re-times the dream job and its `next_run_at` |
 | `memory-learn` | `{"mode":"simple-dreaming","args":{"days":N}}` or `null` | `null` removes the `dream` job + `memory.learn`; otherwise upserts `@every <N*24>h` with `{"days":N}` |

@@ -214,6 +214,33 @@ func TestEmulatedTelegramDeniesUnauthorizedUser(t *testing.T) {
 	}
 }
 
+func TestEmulatedTelegramMentionsModeRequiresBotIdentity(t *testing.T) {
+	h := newEmulatedHarness(t, "@alice")
+	if err := h.store.CommTG().SetSetting("telegram.group_mode", "mentions"); err != nil {
+		t.Fatalf("SetSetting() error: %v", err)
+	}
+	// bot.New makes the first getMe call; fail the adapter's own identity lookup.
+	h.server.FailOnCall("getMe", 2, 500, "Bad Gateway")
+	err := h.adapter.Start(context.Background(), func(context.Context, envelope.Envelope) error { return nil })
+	if err == nil {
+		_ = h.adapter.Stop()
+		t.Fatal("Start() error = nil, want bot identity failure in mentions mode")
+	}
+	if !strings.Contains(err.Error(), "identity") {
+		t.Errorf("Start() error = %v, want an identity failure", err)
+	}
+}
+
+func TestEmulatedTelegramAllModeToleratesIdentityFailure(t *testing.T) {
+	h := newEmulatedHarness(t, "@alice")
+	// bot.New makes the first getMe call; fail the adapter's own identity lookup.
+	h.server.FailOnCall("getMe", 2, 500, "Bad Gateway")
+	if err := h.adapter.Start(context.Background(), func(context.Context, envelope.Envelope) error { return nil }); err != nil {
+		t.Fatalf("Start() error = %v, want tolerant startup in all mode", err)
+	}
+	t.Cleanup(func() { _ = h.adapter.Stop() })
+}
+
 func TestEmulatedTelegramDownloadsMedia(t *testing.T) {
 	h := newEmulatedHarness(t, "42")
 	inbound := make(chan envelope.Envelope, 1)

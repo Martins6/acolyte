@@ -85,7 +85,7 @@ func TestLoadConfigFreshDefaults(t *testing.T) {
 		Engine: EngineConfig{Model: "", Agent: "build"},
 		Communication: CommunicationConfig{
 			Channels: []string{"telegram"},
-			Telegram: TelegramConfig{AllowedUsers: []string{}, StillProcessingAfter: "15m"},
+			Telegram: TelegramConfig{AllowedUsers: []string{}, StillProcessingAfter: "15m", GroupMode: "all"},
 			Board:    BoardConfig{Mode: "disable"},
 		},
 	}
@@ -120,7 +120,7 @@ func TestLoadConfigFull(t *testing.T) {
 		MemoryExport: &MemoryConfig{Mode: "opencode-export"},
 		Communication: CommunicationConfig{
 			Channels: []string{"telegram"},
-			Telegram: TelegramConfig{AllowedUsers: []string{"@you"}, StillProcessingAfter: "15m"},
+			Telegram: TelegramConfig{AllowedUsers: []string{"@you"}, StillProcessingAfter: "15m", GroupMode: "all"},
 			Board:    BoardConfig{Mode: "disable"},
 		},
 		Schedule: ScheduleConfig{Timezone: "UTC"},
@@ -1225,6 +1225,50 @@ func TestSetCommunicationStillProcessingAfter(t *testing.T) {
 	for _, bad := range []string{"0s", "-5m", "soon"} {
 		if _, err := SetConfig(st, agent, SetOptions{
 			Key: "communication.telegram.still_processing_after", Value: bad,
+		}); err == nil {
+			t.Errorf("SetConfig(%q) error = nil, want validation failure", bad)
+		}
+	}
+}
+
+func TestSetCommunicationGroupMode(t *testing.T) {
+	ws := createRuntimeAgent(t, `{}`)
+	st := openRuntimeStore(t, ws)
+	agent := runtimeAgent(t, "valet")
+
+	if _, err := SetConfig(st, agent, SetOptions{
+		Key: "communication.telegram.group_mode", Value: "mentions",
+	}); err != nil {
+		t.Fatalf("SetConfig(mentions) error: %v", err)
+	}
+	cfg, err := LoadConfig(st, agent)
+	if err != nil {
+		t.Fatalf("LoadConfig() error: %v", err)
+	}
+	if cfg.Communication.Telegram.GroupMode != "mentions" {
+		t.Errorf("group_mode = %q, want mentions", cfg.Communication.Telegram.GroupMode)
+	}
+	raw, ok, err := st.CommTG().GetSetting("telegram.group_mode")
+	if err != nil || !ok || raw != "mentions" {
+		t.Errorf("setting = %q, %v, %v; want mentions", raw, ok, err)
+	}
+
+	if _, err := SetConfig(st, agent, SetOptions{
+		Key: "communication.telegram.group_mode", Value: "all",
+	}); err != nil {
+		t.Fatalf("SetConfig(all) error: %v", err)
+	}
+	cfg, err = LoadConfig(st, agent)
+	if err != nil {
+		t.Fatalf("LoadConfig() error: %v", err)
+	}
+	if cfg.Communication.Telegram.GroupMode != "all" {
+		t.Errorf("group_mode = %q, want all", cfg.Communication.Telegram.GroupMode)
+	}
+
+	for _, bad := range []string{"everyone", "mention", "true"} {
+		if _, err := SetConfig(st, agent, SetOptions{
+			Key: "communication.telegram.group_mode", Value: bad,
 		}); err == nil {
 			t.Errorf("SetConfig(%q) error = nil, want validation failure", bad)
 		}

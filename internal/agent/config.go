@@ -60,6 +60,10 @@ type TelegramConfig struct {
 	// StillProcessingAfter is the delay before a running turn gets the durable
 	// "still processing" notice. Empty means the 15m default; "off" disables it.
 	StillProcessingAfter string `json:"still_processing_after,omitempty"`
+	// GroupMode selects how non-private chats are admitted: "all" (default)
+	// admits every allowed message, "mentions" admits only messages addressed
+	// to the bot.
+	GroupMode string `json:"group_mode,omitempty"`
 }
 
 // ScheduleConfig controls the baked cron jobs.
@@ -162,6 +166,11 @@ func (c *Config) Validate() error {
 		return err
 	}
 	c.Communication.Telegram.StillProcessingAfter = stillAfter
+	groupMode, err := normalizeGroupMode(c.Communication.Telegram.GroupMode)
+	if err != nil {
+		return err
+	}
+	c.Communication.Telegram.GroupMode = groupMode
 	switch c.Communication.Board.Mode {
 	case "":
 		c.Communication.Board.Mode = "disable"
@@ -202,6 +211,24 @@ func normalizeStillProcessingAfter(raw string) (string, error) {
 		return "", fmt.Errorf("config: communication.telegram.still_processing_after must be a positive duration or \"off\" (got %q)", raw)
 	}
 	return raw, nil
+}
+
+// DefaultGroupMode is the Telegram group admission policy when the agent does
+// not configure one: every allowed group message is admitted.
+const DefaultGroupMode = "all"
+
+// normalizeGroupMode validates the Telegram group admission policy. Empty
+// selects the default; "all" admits every allowed message in a group chat;
+// "mentions" admits only messages addressed to the bot.
+func normalizeGroupMode(raw string) (string, error) {
+	value := strings.ToLower(strings.TrimSpace(raw))
+	switch value {
+	case "":
+		return DefaultGroupMode, nil
+	case "all", "mentions":
+		return value, nil
+	}
+	return "", fmt.Errorf("config: communication.telegram.group_mode must be \"all\" or \"mentions\" (got %q)", raw)
 }
 
 func validateMemoryLoad(memory *MemoryConfig) error {

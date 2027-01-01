@@ -26,6 +26,7 @@ func SupportedSetKeys() []string {
 		"communication.channels",
 		"communication.telegram.allowed_users",
 		"communication.telegram.still_processing_after",
+		"communication.telegram.group_mode",
 		"communication.board",
 		"schedule.timezone",
 		"memory-learn",
@@ -136,6 +137,11 @@ func LoadConfig(st *store.Store, a registry.Agent) (Config, error) {
 		return Config{}, err
 	}
 	cfg.Communication.Telegram.StillProcessingAfter = stillAfter
+	groupMode, err := readGroupMode(commStore.GetSetting)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Communication.Telegram.GroupMode = groupMode
 
 	board, err := readBoardSetting(orchStore)
 	if err != nil {
@@ -315,6 +321,17 @@ func planSet(st *store.Store, a registry.Agent, key, value string, current Confi
 		res.Before, res.After = current.Communication.Telegram.StillProcessingAfter, after
 		proposed.Communication.Telegram.StillProcessingAfter = after
 		if err := planCommSetting(res, st.CommTG().GetSetting, "telegram.still_processing_after", after); err != nil {
+			return nil, err
+		}
+
+	case "communication.telegram.group_mode":
+		mode, err := normalizeGroupMode(value)
+		if err != nil {
+			return nil, err
+		}
+		res.Before, res.After = current.Communication.Telegram.GroupMode, mode
+		proposed.Communication.Telegram.GroupMode = mode
+		if err := planCommSetting(res, st.CommTG().GetSetting, "telegram.group_mode", mode); err != nil {
 			return nil, err
 		}
 
@@ -878,6 +895,21 @@ func readStillProcessingAfter(get func(string) (string, bool, error)) (string, e
 	normalized, err := normalizeStillProcessingAfter(raw)
 	if err != nil {
 		return DefaultStillProcessingAfter, nil
+	}
+	return normalized, nil
+}
+
+func readGroupMode(get func(string) (string, bool, error)) (string, error) {
+	raw, ok, err := get("telegram.group_mode")
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return DefaultGroupMode, nil
+	}
+	normalized, err := normalizeGroupMode(raw)
+	if err != nil {
+		return DefaultGroupMode, nil
 	}
 	return normalized, nil
 }

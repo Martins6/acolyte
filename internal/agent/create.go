@@ -354,6 +354,15 @@ func applyCapabilities(st *store.Store, cfg Config, name string) ([]JobResult, e
 			}
 		}
 	}
+	if mode := strings.TrimSpace(cfg.Communication.Telegram.GroupMode); mode != "" {
+		if _, exists, err := st.CommTG().GetSetting("telegram.group_mode"); err != nil {
+			return nil, err
+		} else if !exists {
+			if err := st.CommTG().SetSetting("telegram.group_mode", mode); err != nil {
+				return nil, err
+			}
+		}
+	}
 
 	if cfg.Communication.Board.Mode == "skill" {
 		if err := setSettingIfMissing(st.Orch(), "communication.board", mustJSON(cfg.Communication.Board)); err != nil {

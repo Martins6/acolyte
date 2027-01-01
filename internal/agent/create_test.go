@@ -143,6 +143,9 @@ func TestCreateFresh(t *testing.T) {
 	if err != nil || !ok || channels != `["telegram"]` {
 		t.Errorf("channels = %q, %v, %v; want [\"telegram\"]", channels, ok, err)
 	}
+	if mode, ok, err := st.CommTG().GetSetting("telegram.group_mode"); err != nil || !ok || mode != "all" {
+		t.Errorf("group_mode = %q, %v, %v; want all", mode, ok, err)
+	}
 }
 
 func TestCreateMemoryLoadInstructions(t *testing.T) {

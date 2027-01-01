@@ -25,6 +25,28 @@ func TestParseConfigDefaults(t *testing.T) {
 	}
 }
 
+func TestParseConfigGroupMode(t *testing.T) {
+	cfg, err := ParseConfig("{}")
+	if err != nil {
+		t.Fatalf("ParseConfig() error: %v", err)
+	}
+	if cfg.Communication.Telegram.GroupMode != "all" {
+		t.Errorf("default group_mode = %q, want all", cfg.Communication.Telegram.GroupMode)
+	}
+
+	cfg, err = ParseConfig(`{"communication":{"telegram":{"group_mode":" Mentions "}}}`)
+	if err != nil {
+		t.Fatalf("ParseConfig(mentions) error: %v", err)
+	}
+	if cfg.Communication.Telegram.GroupMode != "mentions" {
+		t.Errorf("group_mode = %q, want mentions", cfg.Communication.Telegram.GroupMode)
+	}
+
+	if _, err := ParseConfig(`{"communication":{"telegram":{"group_mode":"everyone"}}}`); err == nil {
+		t.Error("ParseConfig(everyone) error = nil, want validation failure")
+	}
+}
+
 func TestParseConfigFull(t *testing.T) {
 	raw := `{
 		"description": "Personal assistant",
