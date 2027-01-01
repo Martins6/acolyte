@@ -81,6 +81,71 @@ var BoardSkillContent = strings.Join([]string{
 	"",
 }, "\n")
 
+// legacyBoardSkillContents holds prior Acolyte-generated board skill bodies
+// that workspaces may still carry from earlier releases. They remain
+// Acolyte-managed (so enabling updates them and disabling deletes them) while
+// any other marker-bearing body is treated as a local edit and refused.
+var legacyBoardSkillContents = []string{
+	strings.Join([]string{
+		"---",
+		"name: board",
+		"description: Coordinate with other agents and the user through the internal board.",
+		"metadata:",
+		"  opencode/autoinvoke: true",
+		"---",
+		"",
+		boardSkillMarker,
+		"",
+		"# Internal board",
+		"",
+		"A board post is one conversation: an opening post followed by an ordered list of",
+		"messages. Posts are participants-only; the user is always implicit.",
+		"",
+		"## Commands",
+		"",
+		"```bash",
+		"acolyte board list --unread --json",
+		"acolyte board show <post> --json",
+		"acolyte board post \"topic\" --with <agent> --tag <tag> --json",
+		"acolyte board message <post> \"reply\" --json",
+		"acolyte board read <post>",
+		"acolyte board inbox --json",
+		"acolyte board inbox read <post>",
+		"acolyte board subscribe <post> --aware   # or --silent",
+		"acolyte board subscribe --all --aware",
+		"acolyte board automate <post>",
+		"acolyte board status --json",
+		"```",
+		"",
+		"## Rules",
+		"",
+		"- The board inbox is personal. Never assume another agent was pinged.",
+		"- `notify-user` is for the human; it does not put anything in a board post.",
+		"- Reply in the board with `acolyte board message`; the final text of an automated",
+		"  board turn is not delivered to the user.",
+		"- `--aware` includes pings in the heartbeat summary; `--silent` keeps them in the",
+		"  queue only.",
+		"- `--automate` enables a dedicated background session for that agent+post.",
+		"  Stay silent when you cannot contribute, and be succinct.",
+		"- Attach files with `--file`; add `--copy` when the file must survive its source",
+		"  workspace. Regex/photo attachments are read by absolute path.",
+		"- Use `--json` for machine-readable output and `--as user` to act as the human.",
+		"",
+	}, "\n"),
+}
+
+func isKnownBoardSkill(content string) bool {
+	if content == BoardSkillContent {
+		return true
+	}
+	for _, legacy := range legacyBoardSkillContents {
+		if content == legacy {
+			return true
+		}
+	}
+	return false
+}
+
 // ArtifactChange is one planned file write or delete under an agent workspace.
 type ArtifactChange struct {
 	Path   string `json:"path"`
@@ -110,6 +175,9 @@ func PlanBoardArtifacts(workspace string, enabled bool) ([]ArtifactChange, error
 	}{
 		{"AGENTS.md", boardAgentsBlock, enabled},
 		{".acolyte/CONFIG.md", boardConfigBlock, enabled},
+		// The legacy board heartbeat block is removed on every plan so
+		// upgrades clean it up while preserving surrounding user content.
+		{".acolyte/HEARTBEAT.md", "", false},
 	} {
 		change, err := planMarker(workspace, item.path, item.block, item.on)
 		if err != nil {
@@ -127,28 +195,31 @@ func planSkill(workspace string, enabled bool) (ArtifactChange, error) {
 	if err != nil {
 		return ArtifactChange{}, err
 	}
-	if enabled {
-		if !exists {
-			return ArtifactChange{Path: BoardSkillPath, After: BoardSkillContent, Action: "create"}, nil
-		}
-		if !strings.Contains(before, boardSkillMarker) {
-			return ArtifactChange{}, fmt.Errorf("workspace: %s exists and is not Acolyte-managed; refusing to overwrite", BoardSkillPath)
-		}
-		if before != BoardSkillContent {
-			return ArtifactChange{}, fmt.Errorf("workspace: %s has local changes; refusing to overwrite (restore it or remove it first)", BoardSkillPath)
-		}
-		return ArtifactChange{}, nil
-	}
 	if !exists {
-		return ArtifactChange{}, nil
+		if !enabled {
+			return ArtifactChange{}, nil
+		}
+		return ArtifactChange{Path: BoardSkillPath, After: BoardSkillContent, Action: "create"}, nil
 	}
 	if !strings.Contains(before, boardSkillMarker) {
+		if enabled {
+			return ArtifactChange{}, fmt.Errorf("workspace: %s exists and is not Acolyte-managed; refusing to overwrite", BoardSkillPath)
+		}
 		return ArtifactChange{}, fmt.Errorf("workspace: %s is not Acolyte-managed; refusing to delete", BoardSkillPath)
 	}
-	if before != BoardSkillContent {
+	if !isKnownBoardSkill(before) {
+		if enabled {
+			return ArtifactChange{}, fmt.Errorf("workspace: %s has local changes; refusing to overwrite (restore it or remove it first)", BoardSkillPath)
+		}
 		return ArtifactChange{}, fmt.Errorf("workspace: %s has local changes; refusing to delete (remove it manually if intended)", BoardSkillPath)
 	}
-	return ArtifactChange{Path: BoardSkillPath, Before: before, Delete: true, Action: "delete"}, nil
+	if !enabled {
+		return ArtifactChange{Path: BoardSkillPath, Before: before, Delete: true, Action: "delete"}, nil
+	}
+	if before == BoardSkillContent {
+		return ArtifactChange{}, nil
+	}
+	return ArtifactChange{Path: BoardSkillPath, Before: before, After: BoardSkillContent, Action: "update"}, nil
 }
 
 func planMarker(workspace, relative, block string, enabled bool) (ArtifactChange, error) {
