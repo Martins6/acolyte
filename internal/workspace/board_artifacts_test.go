@@ -457,6 +457,22 @@ func TestApplyArtifactChangesDeleteRefusesChangedSource(t *testing.T) {
 	}
 }
 
+func TestApplyArtifactChangesDeleteRefusesChangedEmptySource(t *testing.T) {
+	ws := t.TempDir()
+	path := filepath.Join(ws, legacyHeartbeatPath)
+	writeArtifact(t, path, "content appeared after planning\n")
+	err := ApplyArtifactChanges(ws, []ArtifactChange{{
+		Path: legacyHeartbeatPath, Before: "", Delete: true, Action: "delete",
+	}})
+	if err == nil || !strings.Contains(err.Error(), "changed since planning") {
+		t.Fatalf("ApplyArtifactChanges(delete empty expected) error = %v, want changed-since-planning", err)
+	}
+	raw, readErr := os.ReadFile(path)
+	if readErr != nil || string(raw) != "content appeared after planning\n" {
+		t.Errorf("source = %q, %v; want untouched", raw, readErr)
+	}
+}
+
 func TestBoardReadToolStopsFlagParsing(t *testing.T) {
 	if !strings.Contains(agentBoardReadTool, `"--", post`) {
 		t.Error("board_read does not terminate flags before the post id")

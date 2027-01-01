@@ -608,8 +608,8 @@ func writeArtifactNoFollow(workspace, relative, content string, replace bool) er
 }
 
 // deleteArtifactNoFollow removes relative only when its current content still
-// matches expected (the content recorded in the planned change), so a file
-// edited between planning and apply is never deleted.
+// matches expected (the content recorded in the planned change, including the
+// empty string), so a file edited between planning and apply is never deleted.
 func deleteArtifactNoFollow(workspace, relative, expected string) error {
 	rel := filepath.Clean(relative)
 	if rel == "." || filepath.IsAbs(rel) || rel == ".." ||
@@ -634,31 +634,29 @@ func deleteArtifactNoFollow(workspace, relative, expected string) error {
 		dirfd = next
 	}
 	base := parts[len(parts)-1]
-	if expected != "" {
-		fd, err := unix.Openat(dirfd, base, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		if errors.Is(err, unix.ENOENT) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("workspace: inspect %s before delete: %w", relative, err)
-		}
-		var info unix.Stat_t
-		if statErr := unix.Fstat(fd, &info); statErr != nil || info.Mode&unix.S_IFMT != unix.S_IFREG {
-			unix.Close(fd)
-			return fmt.Errorf("workspace: %s is not a regular file; refusing to delete", relative)
-		}
-		file := os.NewFile(uintptr(fd), relative)
-		raw, readErr := io.ReadAll(file)
-		closeErr := file.Close()
-		if readErr != nil {
-			return fmt.Errorf("workspace: read %s before delete: %w", relative, readErr)
-		}
-		if closeErr != nil {
-			return fmt.Errorf("workspace: close %s before delete: %w", relative, closeErr)
-		}
-		if string(raw) != expected {
-			return fmt.Errorf("workspace: %s changed since planning; refusing to delete", relative)
-		}
+	fd, err := unix.Openat(dirfd, base, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("workspace: inspect %s before delete: %w", relative, err)
+	}
+	var info unix.Stat_t
+	if statErr := unix.Fstat(fd, &info); statErr != nil || info.Mode&unix.S_IFMT != unix.S_IFREG {
+		unix.Close(fd)
+		return fmt.Errorf("workspace: %s is not a regular file; refusing to delete", relative)
+	}
+	file := os.NewFile(uintptr(fd), relative)
+	raw, readErr := io.ReadAll(file)
+	closeErr := file.Close()
+	if readErr != nil {
+		return fmt.Errorf("workspace: read %s before delete: %w", relative, readErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("workspace: close %s before delete: %w", relative, closeErr)
+	}
+	if string(raw) != expected {
+		return fmt.Errorf("workspace: %s changed since planning; refusing to delete", relative)
 	}
 	if err := unix.Unlinkat(dirfd, base, 0); err != nil && !errors.Is(err, unix.ENOENT) {
 		return fmt.Errorf("workspace: delete %s: %w", relative, err)
