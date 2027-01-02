@@ -246,10 +246,12 @@ export class BridgeClient {
     return this.request<Catalog>("/v1/catalog", { method: "GET" }, signal)
   }
 
-  async callTool(name: string, input: unknown, signal?: AbortSignal): Promise<ToolResult> {
+  async callTool(name: string, input: unknown, signal?: AbortSignal, workspace?: string): Promise<ToolResult> {
+    const headers: Record<string, string> = {}
+    if (workspace) headers["X-Acolyte-Workspace"] = workspace
     const result = await this.request<ToolResult>(
       `/v1/tools/${encodeURIComponent(name)}`,
-      { method: "POST", body: JSON.stringify(input ?? {}) },
+      { method: "POST", body: JSON.stringify(input ?? {}), headers },
       signal,
     )
     if (typeof result?.content !== "string") {

@@ -286,6 +286,67 @@ export default Plugin.define({
           },
         },
         {
+          id: "acolyte.tui.markRead",
+          title: "Acolyte: mark a delivery read",
+          description: "Mark an Acolyte delivery read and refresh the unread badge",
+          group: "Acolyte",
+          palette: true,
+          slash: { name: "acolyte-read", arguments: true },
+          run: async (input) => {
+            let id = (input ?? "").trim()
+            if (!id) {
+              id =
+                (
+                  await context.ui.dialog.prompt({
+                    title: "Acolyte delivery id to mark read",
+                    placeholder: "dlv_...",
+                  })
+                )?.trim() ?? ""
+            }
+            if (!id) return
+            try {
+              await rpc["delivery.markRead"]({ id, clientId }, opts())
+              context.ui.toast.show({ message: "Marked read", variant: "success" })
+              void refreshInbox()
+            } catch (err) {
+              context.ui.toast.show({ message: `Mark read failed: ${errorText(err)}`, variant: "error" })
+            }
+          },
+        },
+        {
+          id: "acolyte.tui.open",
+          title: "Acolyte: open a delivery's chat session",
+          description: "Open the agent's marked interactive chat session for a delivery",
+          group: "Acolyte",
+          palette: true,
+          slash: { name: "acolyte-open", arguments: true },
+          run: async (input) => {
+            let id = (input ?? "").trim()
+            if (!id) {
+              id =
+                (
+                  await context.ui.dialog.prompt({
+                    title: "Acolyte delivery id to open",
+                    placeholder: "dlv_...",
+                  })
+                )?.trim() ?? ""
+            }
+            if (!id) return
+            try {
+              const prepared = (await rpc["delivery.prepareReply"]({ id }, opts())) as { sessionId?: string }
+              const sessionId = prepared.sessionId
+              if (!sessionId) {
+                context.ui.toast.show({ message: "No interactive session available", variant: "warning" })
+                return
+              }
+              const opened = context.ui.tabs.enabled() && context.ui.tabs.focus(sessionId)
+              if (!opened) context.ui.router.navigate({ type: "session", sessionID: sessionId })
+            } catch (err) {
+              context.ui.toast.show({ message: `Open failed: ${errorText(err)}`, variant: "error" })
+            }
+          },
+        },
+        {
           id: "acolyte.tui.reply",
           title: "Acolyte: reply to a delivery",
           description: "Send a user reply to an Acolyte delivery's interactive session",
