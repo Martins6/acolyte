@@ -57,7 +57,7 @@ async function loadDeliveriesWith(
 ): Promise<DeliveryItem[]> {
   const all: DeliveryItem[] = []
   let after = 0
-  for (let page = 0; page < 50; page++) {
+  for (;;) {
     const res = (await rpc["delivery.list"]({ after, limit: 100 }, options)) as {
       deliveries?: DeliveryItem[]
     }
@@ -238,7 +238,17 @@ export default Plugin.define({
 
     const heartbeat = setInterval(async () => {
       try {
-        const res = (await rpc["presence.heartbeat"]({ clientId }, opts())) as { present?: boolean }
+        const res = (await rpc["presence.heartbeat"](
+          {
+            clientId,
+            installId,
+            incarnationId,
+            surface: "tui",
+            location: directoryOf(context),
+            workspace: directoryOf(context),
+          },
+          opts(),
+        )) as { present?: boolean }
         if (!res.present) await registerPresence()
       } catch {
         // ignore transient bridge errors

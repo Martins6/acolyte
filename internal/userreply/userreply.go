@@ -5,8 +5,10 @@ package userreply
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -76,9 +78,14 @@ func (s *Service) ensureInteractiveSession(ctx context.Context, agent registry.A
 	if mapping, ok, err := st.Orch().GetSessionByThread(thread); err != nil {
 		return "", "", err
 	} else if ok && strings.TrimSpace(mapping.OpenCodeSessionID) != "" {
-		// Verify the session still exists; recreate when it was removed.
+		// Verify the session still exists; recreate only on a confirmed 404.
 		if _, err := s.OpenCode.GetSession(ctx, mapping.OpenCodeSessionID); err == nil {
 			return mapping.OpenCodeSessionID, thread, nil
+		} else {
+			var apiErr *opencode.APIError
+			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+				return "", "", fmt.Errorf("verify interactive session: %w", err)
+			}
 		}
 	}
 	opencodeAgent := strings.TrimSpace(agent.Engine)

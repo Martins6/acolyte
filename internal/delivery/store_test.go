@@ -185,6 +185,9 @@ func TestPruneDeletesDependentsAndKeepsRevisionCounter(t *testing.T) {
 	if _, err := st.PruneBefore(time.Now().UTC().Add(24 * time.Hour)); err != nil {
 		t.Fatal(err)
 	}
+	if rev, err := st.Revision(); err != nil || rev != next.Revision {
+		t.Fatalf("Revision after pruning all = %d, %v; want %d", rev, err, next.Revision)
+	}
 	afterAll, _, err := st.Add(Delivery{Body: "after empty"})
 	if err != nil {
 		t.Fatal(err)

@@ -81,12 +81,32 @@ func TestRegisterListUpdateUnregister(t *testing.T) {
 	if ok, err := st.Heartbeat("missing", now); err != nil || ok {
 		t.Fatalf("Heartbeat missing = %v, %v", ok, err)
 	}
+	// Same client id on another server/location is a distinct presence row.
+	if err := st.Register(Client{
+		ClientID: "inst1/inc1", InstallID: "inst1", IncarnationID: "inc1", Surface: "tui",
+		Server: "srv2", Location: "/other", Workspace: "/other", Focused: false,
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	live, _ := st.List(now)
+	count := 0
+	for _, c := range live {
+		if c.ClientID == "inst1/inc1" {
+			count++
+		}
+	}
+	if count != 2 {
+		t.Fatalf("same client across locations rows = %d, want 2", count)
+	}
+	if err := st.Unregister("inst1/inc1"); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.Unregister("inst1/inc2"); err != nil {
 		t.Fatal(err)
 	}
 	list, _ = st.List(now.Add(2 * time.Second))
-	if len(list) != 2 {
-		t.Fatalf("List after unregister len = %d, want 2", len(list))
+	if len(list) != 1 || list[0].ClientID != "desktop/inc3" {
+		t.Fatalf("List after unregister = %+v, want desktop only", list)
 	}
 }
 

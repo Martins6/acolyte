@@ -120,6 +120,8 @@ export const Acolyte = Rpc.define({
         type: "object",
         properties: {
           clientId: { type: "string" },
+          installId: { type: "string" },
+          incarnationId: { type: "string" },
           surface: { type: "string" },
           server: { type: "string" },
           location: { type: "string" },

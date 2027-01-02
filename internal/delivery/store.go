@@ -347,16 +347,18 @@ func (s *Store) List(f ListFilter) ([]Delivery, int64, error) {
 	return out, rev, nil
 }
 
-// Revision returns the highest delivery revision.
+// Revision returns the durable delivery revision counter, which stays
+// monotonic across pruning.
 func (s *Store) Revision() (int64, error) {
-	var rev sql.NullInt64
-	if err := s.db.QueryRow(`SELECT MAX(revision) FROM deliveries`).Scan(&rev); err != nil {
-		return 0, err
-	}
-	if !rev.Valid {
+	var rev int64
+	err := s.db.QueryRow(`SELECT value FROM delivery_meta WHERE key = 'revision'`).Scan(&rev)
+	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
-	return rev.Int64, nil
+	if err != nil {
+		return 0, err
+	}
+	return rev, nil
 }
 
 // MarkRead marks a delivery read at the given time.

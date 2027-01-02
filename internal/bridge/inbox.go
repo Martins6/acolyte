@@ -228,6 +228,8 @@ func (s *Server) handlePresenceHeartbeat(w http.ResponseWriter, r *http.Request)
 	}
 	var req struct {
 		ClientID        string         `json:"clientId"`
+		InstallID       string         `json:"installId"`
+		IncarnationID   string         `json:"incarnationId"`
 		Surface         string         `json:"surface"`
 		Server          string         `json:"server"`
 		Location        string         `json:"location"`
@@ -249,7 +251,21 @@ func (s *Server) handlePresenceHeartbeat(w http.ResponseWriter, r *http.Request)
 	partial := req.Focused != nil || req.Hidden != nil || req.Minimized != nil || req.ActiveSessionID != nil ||
 		req.Location != "" || req.Workspace != "" || req.Surface != "" || req.Server != "" || req.Visible != nil
 	if partial {
-		client, found, getErr := store.Get(req.ClientID)
+		var client presence.Client
+		var found bool
+		var getErr error
+		if req.InstallID != "" || req.IncarnationID != "" {
+			client, found, getErr = store.GetByKey(presence.RowKey(presence.Client{
+				ClientID:      req.ClientID,
+				InstallID:     req.InstallID,
+				IncarnationID: req.IncarnationID,
+				Surface:       req.Surface,
+				Server:        req.Server,
+				Location:      req.Location,
+			}))
+		} else {
+			client, found, getErr = store.Get(req.ClientID)
+		}
 		if getErr != nil {
 			writeError(w, http.StatusInternalServerError, "store_error", getErr.Error())
 			return
