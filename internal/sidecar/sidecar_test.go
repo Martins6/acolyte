@@ -106,9 +106,10 @@ func TestDetectLegacyUnitsAndProcesses(t *testing.T) {
 	defer func() { processLister = orig }()
 	processLister = func() ([]legacyProcess, error) {
 		return []legacyProcess{
-			{PID: 1234, Command: "/usr/local/bin/acolyte start --log-file /tmp/x"},
-			{PID: 2345, Command: "/usr/local/bin/acolyte serve"},
+			{PID: 1234, Command: "/usr/local/bin/acolyte start --log-file /tmp/x", Home: home},
+			{PID: 2345, Command: "/usr/local/bin/acolyte serve", Home: home},
 			{PID: 3456, Command: "/usr/bin/vim acolyte.go"},
+			{PID: 4567, Command: "/usr/local/bin/acolyte start", Home: filepath.Join(t.TempDir(), "other-home")},
 		}, nil
 	}
 
@@ -223,6 +224,7 @@ func TestStopSignalsProcessAndRemovesInfo(t *testing.T) {
 	go func() { done <- cmd.Wait() }()
 	info := bridge.NewInfo("http://127.0.0.1:1", "tok", "v1", 1, "/ws")
 	info.PID = cmd.Process.Pid
+	info.ProcessStart = ProcessStartID(info.PID)
 	if _, err := bridge.WriteInfo(home, info); err != nil {
 		t.Fatal(err)
 	}
@@ -241,6 +243,68 @@ func TestStopSignalsProcessAndRemovesInfo(t *testing.T) {
 	}
 	if _, err := bridge.ReadInfo(home); !os.IsNotExist(err) {
 		t.Fatalf("bridge info still present after stop: %v", err)
+	}
+}
+
+func TestStopRejectsReusedPID(t *testing.T) {
+	home := t.TempDir()
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start sleep: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	defer func() {
+		_ = cmd.Process.Kill()
+		<-done
+	}()
+	info := bridge.NewInfo("http://127.0.0.1:1", "tok", "v1", 1, "/ws")
+	info.PID = cmd.Process.Pid
+	info.ProcessStart = "a different start time"
+	if _, err := bridge.WriteInfo(home, info); err != nil {
+		t.Fatal(err)
+	}
+	stopped, err := Stop(home, time.Second)
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if stopped {
+		t.Fatal("Stop reported stopping a mismatched process")
+	}
+	select {
+	case <-done:
+		t.Fatal("unrelated process was killed")
+	case <-time.After(150 * time.Millisecond):
+	}
+	if _, err := bridge.ReadInfo(home); !os.IsNotExist(err) {
+		t.Fatalf("stale info not removed: %v", err)
+	}
+}
+
+func TestLegacyProcessOtherHomeIgnored(t *testing.T) {
+	home := t.TempDir()
+	userHome := t.TempDir()
+	orig := processLister
+	defer func() { processLister = orig }()
+	processLister = func() ([]legacyProcess, error) {
+		return []legacyProcess{
+			{PID: 100, Command: "/usr/local/bin/acolyte start"},
+			{PID: 200, Command: "/usr/local/bin/acolyte start", Home: home},
+		}, nil
+	}
+	report := DetectLegacy(home, "darwin", userHome)
+	// PID 100 has no home => default userHome/.acolyte, which differs from home.
+	if len(report.Processes) != 1 || report.Processes[0] != 200 {
+		t.Fatalf("processes = %v, want [200]", report.Processes)
+	}
+	// With the default home, PID 100 matches.
+	defaultHome := filepath.Join(userHome, ".acolyte")
+	if err := os.MkdirAll(defaultHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	report = DetectLegacy(defaultHome, "darwin", userHome)
+	if len(report.Processes) != 1 || report.Processes[0] != 100 {
+		t.Fatalf("default-home processes = %v, want [100]", report.Processes)
 	}
 }
 

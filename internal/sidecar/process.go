@@ -6,11 +6,61 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/martins6/acolyte/internal/bridge"
 )
+
+// ProcessStartID returns a stable identity for the process start time on
+// darwin/linux (ps lstart output). It is empty when ps cannot report it.
+func ProcessStartID(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "lstart=").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.Join(strings.Fields(string(out)), " ")
+}
+
+func processLooksLikeSidecar(pid int) bool {
+	procs, err := processLister()
+	if err != nil {
+		return false
+	}
+	for _, proc := range procs {
+		if proc.PID != pid {
+			continue
+		}
+		fields := strings.Fields(proc.Command)
+		if len(fields) == 0 || filepath.Base(fields[0]) != "acolyte" {
+			return false
+		}
+		for _, field := range fields[1:] {
+			if field == "serve" || field == "sidecar" {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+// verifyStopTarget checks that the pid in a discovery record still belongs to
+// the sidecar that wrote it, guarding against PID reuse.
+func verifyStopTarget(info bridge.Info) bool {
+	if info.ProcessStart != "" {
+		current := ProcessStartID(info.PID)
+		return current != "" && current == info.ProcessStart
+	}
+	return processLooksLikeSidecar(info.PID)
+}
 
 // ProcessAlive reports whether a process with pid exists (or is a zombie).
 func ProcessAlive(pid int) bool {
@@ -87,6 +137,12 @@ func Stop(home string, timeout time.Duration) (bool, error) {
 		return false, err
 	}
 	if info.PID <= 0 || !ProcessAlive(info.PID) {
+		_ = bridge.RemoveInfo(canonical, info.Token)
+		return false, nil
+	}
+	if !verifyStopTarget(info) {
+		// The PID was reused by an unrelated process: drop the stale record
+		// without signalling anything.
 		_ = bridge.RemoveInfo(canonical, info.Token)
 		return false, nil
 	}

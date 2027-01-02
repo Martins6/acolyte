@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/martins6/acolyte/internal/bridge"
+	"github.com/martins6/acolyte/internal/logging"
 	"github.com/martins6/acolyte/internal/paths"
 	"github.com/martins6/acolyte/internal/plugin"
 	"github.com/martins6/acolyte/internal/sidecar"
@@ -96,6 +98,33 @@ func runServe(out io.Writer, workspaceFlag string, detached bool, logFile string
 		return report.Error()
 	}
 
+	if serveLogFile != "" {
+		logPath, err := paths.Abs(serveLogFile)
+		if err != nil {
+			return fmt.Errorf("resolve --log-file: %w", err)
+		}
+		writer, err := logging.Open(logPath, logging.DefaultMaxSize, logging.DefaultBackups)
+		if err != nil {
+			return err
+		}
+		defer writer.Close()
+		log.SetOutput(writer)
+	}
+
+	overrides, err := secretOverrides()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	daemonRuntime, err := startDaemonRuntime(ctx, overrides)
+	if err != nil {
+		return err
+	}
+	defer daemonRuntime.Close()
+	go checkForUpdatesAsync(ctx, daemonRuntime.daemon)
+
 	token, err := newBridgeToken()
 	if err != nil {
 		return err
@@ -120,6 +149,7 @@ func runServe(out io.Writer, workspaceFlag string, detached bool, logFile string
 	}
 	url := "http://" + ln.Addr().String()
 	info := bridge.NewInfo(url, token, versionValue, plugin.BridgeProtocolVersion, workspace)
+	info.ProcessStart = sidecar.ProcessStartID(info.PID)
 	if _, err := bridge.WriteInfo(canonical, info); err != nil {
 		_ = ln.Close()
 		return err
@@ -127,8 +157,7 @@ func runServe(out io.Writer, workspaceFlag string, detached bool, logFile string
 	defer func() { _ = bridge.RemoveInfo(canonical, token) }()
 
 	httpSrv := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 5 * time.Second}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	defer func() { _ = httpSrv.Close() }()
 
 	serveErr := make(chan error, 1)
 	go func() {

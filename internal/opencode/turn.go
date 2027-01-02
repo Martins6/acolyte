@@ -147,6 +147,77 @@ type TurnResult struct {
 	ToolActivity []ToolActivity
 }
 
+// sidecarPromptMetadata marks a user prompt admitted by Acolyte (headless
+// Telegram/CLI turns) so ownership checks can distinguish it from a human
+// typing in the same session.
+func sidecarPromptMetadata(cfg TurnConfig) map[string]any {
+	thread := strings.TrimSpace(cfg.Thread)
+	if thread == "" || cfg.Interactive {
+		return nil
+	}
+	return map[string]any{"acolyte": map[string]any{"origin": "sidecar", "thread": thread}}
+}
+
+func messageIsSidecarOrigin(m Message) bool {
+	if m.Type == "synthetic" {
+		return true
+	}
+	if m.Metadata == nil {
+		return false
+	}
+	acolyte, ok := m.Metadata["acolyte"].(map[string]any)
+	if !ok {
+		return false
+	}
+	origin, _ := acolyte["origin"].(string)
+	return origin == "sidecar"
+}
+
+// userOriginInput reports whether the newest user/synthetic input in the
+// session came from a human (not from Acolyte). For legacy telegram/cli
+// sessions whose earlier prompts predate origin metadata, an unmarked user
+// message is treated as legacy sidecar input unless a marked sidecar prompt is
+// also present in the recent page (new human input after migration).
+func (c *Client) userOriginInput(ctx context.Context, sessionID, thread string) (bool, error) {
+	msgs, _, err := c.SessionMessages(ctx, sessionID, 1)
+	if err != nil {
+		return false, err
+	}
+	sawMarked := false
+	for i := len(msgs) - 1; i >= 0; i-- {
+		msg := msgs[i]
+		switch msg.Type {
+		case "synthetic":
+			return false, nil
+		case "user":
+			if messageIsSidecarOrigin(msg) {
+				return false, nil
+			}
+			if sawMarked {
+				return true, nil
+			}
+			// Legacy unmarked prompt (or direct human input): scan older
+			// messages for a marked sidecar prompt to detect post-migration
+			// human input; otherwise fall back to thread-specific legacy rules.
+			for j := i - 1; j >= 0; j-- {
+				if msgs[j].Type == "user" && messageIsSidecarOrigin(msgs[j]) {
+					sawMarked = true
+					break
+				}
+			}
+			if sawMarked {
+				return true, nil
+			}
+			kind := sessionreg.Kind(thread)
+			if kind == "telegram" || kind == "cli" {
+				return false, nil
+			}
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func guardTurnClass(cfg TurnConfig) error {
 	thread := strings.TrimSpace(cfg.Thread)
 	if thread == "" {
@@ -216,6 +287,15 @@ func (c *Client) RunUserTurn(ctx context.Context, sessionID, text string, cfg Tu
 	if err := callLockHook(cfg); err != nil {
 		return &TurnResult{SessionID: info.ID}, turnCause(turnCtx, err)
 	}
+	if !cfg.Interactive && !created && strings.TrimSpace(cfg.Thread) != "" {
+		userOrigin, guardErr := c.userOriginInput(turnCtx, info.ID, cfg.Thread)
+		if guardErr != nil {
+			return &TurnResult{SessionID: info.ID}, turnCause(turnCtx, fmt.Errorf("opencode: check input origin: %w", guardErr))
+		}
+		if userOrigin {
+			return &TurnResult{SessionID: info.ID}, fmt.Errorf("%w: session %s", sessionreg.ErrUserInputPresent, info.ID)
+		}
+	}
 
 	settler := newInteractionSettler(c, info.ID, cfg.OnInteraction)
 	stopSettler := func() error { return nil }
@@ -269,7 +349,7 @@ func (c *Client) RunUserTurn(ctx context.Context, sessionID, text string, cfg Tu
 	stopEvents := c.startEventObserver(turnCtx, info.ID, cfg.OnEvent)
 	defer stopEvents()
 
-	item, err := c.Prompt(turnCtx, info.ID, text)
+	item, err := c.PromptWithMetadata(turnCtx, info.ID, text, sidecarPromptMetadata(cfg))
 	if err != nil {
 		return &TurnResult{SessionID: info.ID, InputID: inboxID(item)}, &PromptError{
 			Err:       turnCause(turnCtx, err),
@@ -353,6 +433,15 @@ func (c *Client) RunSyntheticTurn(ctx context.Context, sessionID string, ev Synt
 
 	if err := callLockHook(cfg); err != nil {
 		return &TurnResult{SessionID: info.ID}, turnCause(turnCtx, err)
+	}
+	if !cfg.Interactive && !created && strings.TrimSpace(cfg.Thread) != "" {
+		userOrigin, guardErr := c.userOriginInput(turnCtx, info.ID, cfg.Thread)
+		if guardErr != nil {
+			return &TurnResult{SessionID: info.ID}, turnCause(turnCtx, fmt.Errorf("opencode: check input origin: %w", guardErr))
+		}
+		if userOrigin {
+			return &TurnResult{SessionID: info.ID}, fmt.Errorf("%w: session %s", sessionreg.ErrUserInputPresent, info.ID)
+		}
 	}
 
 	settler := newInteractionSettler(c, info.ID, cfg.OnInteraction)

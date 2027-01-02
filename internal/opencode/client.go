@@ -78,13 +78,14 @@ type SessionLocation struct {
 // union). Type selects the variant: Text is set for user/synthetic messages,
 // Content for assistant messages, Outcome for idle markers.
 type Message struct {
-	ID      string        `json:"id"`
-	Type    string        `json:"type"`
-	Time    MessageTime   `json:"time"`
-	Text    string        `json:"text"`
-	Content []ContentPart `json:"content"`
-	Outcome string        `json:"outcome"`
-	Finish  string        `json:"finish"`
+	ID       string         `json:"id"`
+	Type     string         `json:"type"`
+	Time     MessageTime    `json:"time"`
+	Text     string         `json:"text"`
+	Content  []ContentPart  `json:"content"`
+	Outcome  string         `json:"outcome"`
+	Finish   string         `json:"finish"`
+	Metadata map[string]any `json:"metadata,omitempty"`
 
 	// Raw is the exact message returned by the service. Trace exports use it
 	// to render fields beyond the reply-oriented projection above (tool state,
@@ -98,25 +99,27 @@ type Message struct {
 // available for consumers that need the original shape.
 func (m *Message) UnmarshalJSON(data []byte) error {
 	var value struct {
-		ID      string          `json:"id"`
-		Type    string          `json:"type"`
-		Time    MessageTime     `json:"time"`
-		Text    string          `json:"text"`
-		Content json.RawMessage `json:"content"`
-		Outcome string          `json:"outcome"`
-		Finish  string          `json:"finish"`
+		ID       string          `json:"id"`
+		Type     string          `json:"type"`
+		Time     MessageTime     `json:"time"`
+		Text     string          `json:"text"`
+		Content  json.RawMessage `json:"content"`
+		Outcome  string          `json:"outcome"`
+		Finish   string          `json:"finish"`
+		Metadata map[string]any  `json:"metadata"`
 	}
 	if err := json.Unmarshal(data, &value); err != nil {
 		return err
 	}
 	*m = Message{
-		ID:      value.ID,
-		Type:    value.Type,
-		Time:    value.Time,
-		Text:    value.Text,
-		Content: contentParts(value.Content),
-		Outcome: value.Outcome,
-		Finish:  value.Finish,
+		ID:       value.ID,
+		Type:     value.Type,
+		Time:     value.Time,
+		Text:     value.Text,
+		Content:  contentParts(value.Content),
+		Outcome:  value.Outcome,
+		Finish:   value.Finish,
+		Metadata: value.Metadata,
 	}
 	m.Raw = append(m.Raw[:0], data...)
 	return nil
@@ -611,11 +614,22 @@ func (c *Client) SwitchModel(ctx context.Context, sessionID string, model ModelR
 
 // Prompt admits a real user turn and returns the admitted message (marker).
 func (c *Client) Prompt(ctx context.Context, sessionID, text string) (*InboxItem, error) {
+	return c.PromptWithMetadata(ctx, sessionID, text, nil)
+}
+
+// PromptWithMetadata admits a real user turn with stored message metadata
+// (the model does not see it). Acolyte marks its own headless prompts so the
+// session ownership guard can tell them apart from direct human input.
+func (c *Client) PromptWithMetadata(ctx context.Context, sessionID, text string, metadata map[string]any) (*InboxItem, error) {
 	path := "/api/session/" + url.PathEscape(sessionID) + "/prompt"
+	body := map[string]any{"text": text}
+	if metadata != nil {
+		body["metadata"] = metadata
+	}
 	var resp struct {
 		Data InboxItem `json:"data"`
 	}
-	if err := c.do(ctx, http.MethodPost, path, map[string]any{"text": text}, &resp); err != nil {
+	if err := c.do(ctx, http.MethodPost, path, body, &resp); err != nil {
 		return nil, err
 	}
 	return &resp.Data, nil

@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/martins6/acolyte/internal/paths"
 )
 
 // LegacyReport describes legacy daemon artifacts that conflict with the new
@@ -44,6 +46,7 @@ func (r LegacyReport) Error() error {
 type legacyProcess struct {
 	PID     int
 	Command string
+	Home    string
 }
 
 // processLister is overridable in tests.
@@ -72,9 +75,51 @@ func listProcesses() ([]legacyProcess, error) {
 		if err != nil {
 			continue
 		}
-		list = append(list, legacyProcess{PID: pid, Command: strings.Join(fields[1:], " ")})
+		command := strings.Join(fields[1:], " ")
+		proc := legacyProcess{PID: pid, Command: command}
+		if processIsLegacy(command) {
+			proc.Home = readProcessHome(pid)
+		}
+		list = append(list, proc)
 	}
 	return list, nil
+}
+
+// readProcessHome extracts ACOLYTE_HOME from a process environment when the
+// OS allows it. An empty result means the daemon uses the default home.
+func readProcessHome(pid int) string {
+	if runtime.GOOS == "linux" {
+		raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
+		if err != nil {
+			return ""
+		}
+		for _, entry := range strings.Split(string(raw), "\x00") {
+			if strings.HasPrefix(entry, "ACOLYTE_HOME=") {
+				return strings.TrimPrefix(entry, "ACOLYTE_HOME=")
+			}
+		}
+		return ""
+	}
+	out, err := exec.Command("ps", "eww", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return ""
+	}
+	for _, field := range strings.Fields(string(out)) {
+		if strings.HasPrefix(field, "ACOLYTE_HOME=") {
+			return strings.TrimPrefix(field, "ACOLYTE_HOME=")
+		}
+	}
+	return ""
+}
+
+func canonicalOrClean(path string) string {
+	if canonical, err := paths.Canonical(path); err == nil {
+		return canonical
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		return filepath.Clean(abs)
+	}
+	return filepath.Clean(path)
 }
 
 // unitPaths returns the candidate service unit paths for the platform.
@@ -160,15 +205,25 @@ func DetectLegacy(home, goos, userHome string) LegacyReport {
 			report.Units = append(report.Units, path)
 		}
 	}
+	canonicalHome := canonicalOrClean(home)
+	defaultHome := canonicalOrClean(filepath.Join(userHome, ".acolyte"))
 	if procs, err := processLister(); err == nil {
 		self := os.Getpid()
 		for _, proc := range procs {
 			if proc.PID == self {
 				continue
 			}
-			if processIsLegacy(proc.Command) {
-				report.Processes = append(report.Processes, proc.PID)
+			if !processIsLegacy(proc.Command) {
+				continue
 			}
+			procHome := defaultHome
+			if strings.TrimSpace(proc.Home) != "" {
+				procHome = canonicalOrClean(proc.Home)
+			}
+			if canonicalHome != "" && procHome != canonicalHome {
+				continue
+			}
+			report.Processes = append(report.Processes, proc.PID)
 		}
 	}
 	return report

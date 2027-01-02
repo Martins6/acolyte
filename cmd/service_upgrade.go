@@ -43,6 +43,9 @@ stopped first; the command fails with their PIDs if any remain.`,
 		if scope == service.ScopeSystem && os.Geteuid() != 0 {
 			return fmt.Errorf("system scope requires root; rerun with sudo")
 		}
+		if err := validateInstallScope(scope, os.Geteuid(), serviceUpgradePrint); err != nil {
+			return err
+		}
 		opts, err := buildServiceOptions(scope)
 		if err != nil {
 			return err

@@ -12,13 +12,14 @@ import (
 // Info is the bridge discovery record written under $ACOLYTE_HOME/run/.
 // The token is a per-start bearer credential and must never be logged.
 type Info struct {
-	URL       string `json:"url"`
-	Token     string `json:"token"`
-	PID       int    `json:"pid"`
-	Version   string `json:"version"`
-	Protocol  int    `json:"protocol"`
-	Workspace string `json:"workspace,omitempty"`
-	StartedAt string `json:"startedAt,omitempty"`
+	URL          string `json:"url"`
+	Token        string `json:"token"`
+	PID          int    `json:"pid"`
+	Version      string `json:"version"`
+	Protocol     int    `json:"protocol"`
+	Workspace    string `json:"workspace,omitempty"`
+	StartedAt    string `json:"startedAt,omitempty"`
+	ProcessStart string `json:"processStart,omitempty"`
 }
 
 // RunDir returns the sidecar run directory for a canonical ACOLYTE_HOME.

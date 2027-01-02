@@ -9,15 +9,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/martins6/acolyte/internal/cron"
 	"github.com/martins6/acolyte/internal/daemon"
 	"github.com/martins6/acolyte/internal/logging"
-	"github.com/martins6/acolyte/internal/opencode"
 	"github.com/martins6/acolyte/internal/paths"
-	"github.com/martins6/acolyte/internal/registry"
-	"github.com/martins6/acolyte/internal/routine"
 	"github.com/martins6/acolyte/internal/sidecar"
-	"github.com/martins6/acolyte/internal/storepool"
 	"github.com/martins6/acolyte/internal/updater"
 	"github.com/spf13/cobra"
 )
@@ -69,48 +64,13 @@ Press Ctrl+C to stop gracefully.`,
 			log.SetOutput(writer)
 		}
 
-		log.Println("Ensuring OpenCode service...")
-		ensureCtx, ensureCancel := context.WithTimeout(ctx, 2*time.Minute)
-		defer ensureCancel()
-		opencodeClient, err := opencode.Ensure(ensureCtx)
+		runtime, err := startDaemonRuntime(ctx, overrides)
 		if err != nil {
-			return fmt.Errorf("opencode service unavailable: %w", err)
+			return err
 		}
+		defer runtime.Close()
 
-		reg, err := registry.OpenDefault()
-		if err != nil {
-			return fmt.Errorf("open agent registry: %w", err)
-		}
-		defer reg.Close()
-
-		pool := storepool.New()
-		defer pool.CloseAll()
-
-		daemonSvc, err := daemon.Start(ctx, daemon.Options{
-			Registry: reg,
-			Stores:   pool,
-			OpenCode: opencodeClient,
-			Env:      overrides,
-		})
-		if err != nil {
-			return fmt.Errorf("start communication daemon: %w", err)
-		}
-		defer daemonSvc.Stop()
-
-		cronSvc, err := cron.Start(ctx, cron.Options{
-			Registry: reg,
-			Routines: routine.Default(),
-			Sink:     daemonSvc,
-			OpenCode: opencodeClient,
-			Stores:   pool,
-			Env:      overrides,
-		})
-		if err != nil {
-			return fmt.Errorf("start cron service: %w", err)
-		}
-		defer cronSvc.Stop()
-
-		go checkForUpdatesAsync(ctx, daemonSvc)
+		go checkForUpdatesAsync(ctx, runtime.daemon)
 
 		log.Println("Daemon is running. Press Ctrl+C to stop.")
 		sigChan := make(chan os.Signal, 1)
@@ -149,5 +109,5 @@ func checkForUpdatesAsync(parent context.Context, daemonSvc *daemon.Service) {
 			return
 		}
 	}
-	log.Printf("acolyte: update available: %s (run 'acolyte update')", latest)
+	log.Printf("acolyte: %s", msg)
 }
