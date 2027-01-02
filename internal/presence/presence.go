@@ -102,9 +102,8 @@ func (s *Store) Register(c Client, now time.Time) error {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	if c.LastSeen.IsZero() {
-		c.LastSeen = now
-	}
+	// Never trust a client-supplied LastSeen: the server clock owns TTL.
+	c.LastSeen = now.UTC()
 	caps := "{}"
 	if c.Capabilities != nil {
 		if raw, err := json.Marshal(c.Capabilities); err == nil {
@@ -153,6 +152,31 @@ func (s *Store) Heartbeat(clientID string, now time.Time) (bool, error) {
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+// Get returns one client row regardless of TTL.
+func (s *Store) Get(clientID string) (Client, bool, error) {
+	var c Client
+	var focused, hidden, mini int
+	var caps string
+	err := s.db.QueryRow(`SELECT client_id, install_id, incarnation_id, surface, server, location, workspace,
+		focused, hidden, minimized, active_session_id, capabilities, last_seen
+		FROM presence WHERE client_id = ?`, clientID).Scan(
+		&c.ClientID, &c.InstallID, &c.IncarnationID, &c.Surface, &c.Server, &c.Location, &c.Workspace,
+		&focused, &hidden, &mini, &c.ActiveSessionID, &caps, &c.LastSeen)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Client{}, false, nil
+	}
+	if err != nil {
+		return Client{}, false, err
+	}
+	c.Focused = focused != 0
+	c.Hidden = hidden != 0
+	c.Minimized = mini != 0
+	if caps != "" {
+		_ = json.Unmarshal([]byte(caps), &c.Capabilities)
+	}
+	return c, true, nil
 }
 
 // UpdateFields updates visibility fields for an existing client.

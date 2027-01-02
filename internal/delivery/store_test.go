@@ -128,6 +128,9 @@ func TestClaims(t *testing.T) {
 	if err := st.Claim(d.ID, "tui-1", now.Add(40*time.Second), now.Add(15*time.Second)); !errors.Is(err, ErrClaimed) {
 		t.Fatalf("Claim after dispatched = %v, want ErrClaimed", err)
 	}
+	if err := st.Claim(d.ID, "desktop-1", now.Add(40*time.Second), now.Add(15*time.Second)); !errors.Is(err, ErrClaimed) {
+		t.Fatalf("same-client Claim after dispatched = %v, want ErrClaimed", err)
+	}
 	c, ok, err := st.ClaimOf(d.ID)
 	if err != nil || !ok || c.State != "dispatched" || c.ClientID != "desktop-1" {
 		t.Fatalf("ClaimOf = %+v %v %v", c, ok, err)
@@ -135,6 +138,59 @@ func TestClaims(t *testing.T) {
 	acks, _ := st.Acks(d.ID)
 	if len(acks) != 1 || acks[0].ClientID != "tui-2" || acks[0].Status != "skipped" {
 		t.Fatalf("Acks = %+v", acks)
+	}
+}
+
+func TestPruneDeletesDependentsAndKeepsRevisionCounter(t *testing.T) {
+	st, err := Open(t.TempDir() + "/deliveries.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	old := time.Now().UTC().Add(-48 * time.Hour)
+	d, _, err := st.Add(Delivery{Body: "old", CreatedAt: old})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := st.SetSurface(d.ID, SurfaceTUI, StatusSent, "", false, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordAck(d.ID, "client", "seen", "", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Claim(d.ID, "client", now.Add(time.Minute), now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PruneBefore(time.Now().UTC().Add(-24 * time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if surfaces, _ := st.Surfaces(d.ID); len(surfaces) != 0 {
+		t.Fatalf("surface rows left after prune: %+v", surfaces)
+	}
+	if acks, _ := st.Acks(d.ID); len(acks) != 0 {
+		t.Fatalf("ack rows left after prune: %+v", acks)
+	}
+	if claim, ok, _ := st.ClaimOf(d.ID); ok {
+		t.Fatalf("claim row left after prune: %+v", claim)
+	}
+	next, _, err := st.Add(Delivery{Body: "after prune"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Revision <= d.Revision {
+		t.Fatalf("revision after prune = %d, want > %d", next.Revision, d.Revision)
+	}
+	// Pruning everything must not reset the durable counter either.
+	if _, err := st.PruneBefore(time.Now().UTC().Add(24 * time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	afterAll, _, err := st.Add(Delivery{Body: "after empty"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterAll.Revision <= next.Revision {
+		t.Fatalf("revision after pruning all = %d, want > %d", afterAll.Revision, next.Revision)
 	}
 }
 

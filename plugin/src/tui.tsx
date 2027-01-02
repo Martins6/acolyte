@@ -44,6 +44,33 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+type DeliveryListRpc = {
+  "delivery.list": (
+    input: { after?: number; limit?: number },
+    options: { location: { directory: string } },
+  ) => Promise<unknown>
+}
+
+async function loadDeliveriesWith(
+  rpc: DeliveryListRpc,
+  options: { location: { directory: string } },
+): Promise<DeliveryItem[]> {
+  const all: DeliveryItem[] = []
+  let after = 0
+  for (let page = 0; page < 50; page++) {
+    const res = (await rpc["delivery.list"]({ after, limit: 100 }, options)) as {
+      deliveries?: DeliveryItem[]
+    }
+    const list = res.deliveries ?? []
+    all.push(...list)
+    if (list.length < 100) break
+    const next = list[list.length - 1]?.revision ?? after
+    if (next <= after) break
+    after = next
+  }
+  return all
+}
+
 function AcolytePage() {
   const context = usePlugin()
   const rpc = context.client.rpc(Acolyte)
@@ -54,10 +81,10 @@ function AcolytePage() {
   const refresh = async () => {
     try {
       const [list, presence] = await Promise.all([
-        rpc["delivery.list"]({}, rpcOptions(context)),
+        loadDeliveriesWith(rpc as unknown as DeliveryListRpc, rpcOptions(context)),
         rpc["presence.list"]({}, rpcOptions(context)),
       ])
-      setDeliveries(((list as { deliveries?: DeliveryItem[] }).deliveries ?? []))
+      setDeliveries(list)
       setClients(((presence as { clients?: PresenceItem[] }).clients ?? []))
       setError("")
     } catch (err) {
@@ -167,8 +194,7 @@ export default Plugin.define({
 
     const refreshInbox = async () => {
       try {
-        const res = (await rpc["delivery.list"]({}, opts())) as { deliveries?: DeliveryItem[] }
-        const list = res.deliveries ?? []
+        const list = await loadDeliveriesWith(rpc as unknown as DeliveryListRpc, opts())
         setUnread(list.filter((d) => !d.readAt).length)
         const fresh = list.filter((d) => !seen.has(d.id))
         for (const d of list) seen.add(d.id)

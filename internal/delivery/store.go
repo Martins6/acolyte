@@ -179,6 +179,13 @@ CREATE TABLE IF NOT EXISTS delivery_acks (
   PRIMARY KEY (delivery_id, client_id)
 );
 
+CREATE TABLE IF NOT EXISTS delivery_meta (
+  key TEXT PRIMARY KEY,
+  value INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO delivery_meta (key, value)
+  VALUES ('revision', (SELECT COALESCE(MAX(revision), 0) FROM deliveries));
+
 CREATE TABLE IF NOT EXISTS delivery_claims (
   delivery_id TEXT PRIMARY KEY,
   client_id TEXT NOT NULL,
@@ -247,8 +254,11 @@ func (s *Store) Add(d Delivery) (Delivery, bool, error) {
 		}
 	}
 
+	if _, err := tx.Exec(`UPDATE delivery_meta SET value = value + 1 WHERE key = 'revision'`); err != nil {
+		return Delivery{}, false, err
+	}
 	var next int64
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(revision), 0) + 1 FROM deliveries`).Scan(&next); err != nil {
+	if err := tx.QueryRow(`SELECT value FROM delivery_meta WHERE key = 'revision'`).Scan(&next); err != nil {
 		return Delivery{}, false, err
 	}
 	_, err = tx.Exec(`INSERT INTO deliveries
@@ -471,11 +481,11 @@ func (s *Store) Claim(id, clientID string, lease time.Time, now time.Time) error
 	if err != nil {
 		return err
 	}
-	var owner string
-	if err := tx.QueryRow(`SELECT client_id FROM delivery_claims WHERE delivery_id = ?`, id).Scan(&owner); err != nil {
+	var owner, state string
+	if err := tx.QueryRow(`SELECT client_id, state FROM delivery_claims WHERE delivery_id = ?`, id).Scan(&owner, &state); err != nil {
 		return err
 	}
-	if owner != clientID {
+	if owner != clientID || state != "claimed" {
 		return ErrClaimed
 	}
 	return tx.Commit()
@@ -514,15 +524,48 @@ func (s *Store) ClaimOf(id string) (Claim, bool, error) {
 	return c, true, nil
 }
 
-// PruneBefore deletes deliveries created before cutoff (read_at is not required
-// to be set when retention is configured explicitly).
+// PruneBefore deletes deliveries created before cutoff together with their
+// surface states, acks, and claims. The durable revision counter is kept.
 func (s *Store) PruneBefore(cutoff time.Time) (int64, error) {
-	res, err := s.db.Exec(`DELETE FROM deliveries WHERE created_at < ?`, cutoff.UTC())
+	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
 	}
-	n, _ := res.RowsAffected()
-	return n, nil
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.Query(`SELECT id FROM deliveries WHERE created_at < ?`, cutoff.UTC())
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	_ = rows.Close()
+	for _, id := range ids {
+		for _, stmt := range []string{
+			`DELETE FROM delivery_surfaces WHERE delivery_id = ?`,
+			`DELETE FROM delivery_acks WHERE delivery_id = ?`,
+			`DELETE FROM delivery_claims WHERE delivery_id = ?`,
+			`DELETE FROM deliveries WHERE id = ?`,
+		} {
+			if _, err := tx.Exec(stmt, id); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return int64(len(ids)), nil
 }
 
 // ErrInvalidReply is returned for reply requests that fail validation.

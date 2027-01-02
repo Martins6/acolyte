@@ -44,6 +44,23 @@ func TestRegisterListUpdateUnregister(t *testing.T) {
 	if !first.Focused || first.Capabilities["attention"] != true || first.LastSeen.IsZero() {
 		t.Fatalf("registered client = %+v", first)
 	}
+	future := now.Add(24 * time.Hour)
+	if err := st.Register(Client{ClientID: "future", Surface: "tui"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(Client{ClientID: "future", Surface: "tui", LastSeen: future}, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := st.Get("future")
+	if err != nil || !ok {
+		t.Fatalf("Get future = %+v %v %v", got, ok, err)
+	}
+	if got.LastSeen.After(now.Add(2 * time.Second)) {
+		t.Fatalf("client-supplied LastSeen was trusted: %v", got.LastSeen)
+	}
+	if err := st.Unregister("future"); err != nil {
+		t.Fatal(err)
+	}
 
 	if ok, err := st.UpdateFields(Client{ClientID: "inst1/inc1", Surface: "tui", Focused: false, ActiveSessionID: "ses_1"}, now.Add(time.Second)); err != nil || !ok {
 		t.Fatalf("UpdateFields = %v, %v", ok, err)

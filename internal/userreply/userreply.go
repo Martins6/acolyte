@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/martins6/acolyte/internal/delivery"
@@ -24,6 +25,8 @@ type Service struct {
 	Stores     *storepool.Pool
 	OpenCode   *opencode.Client
 	Now        func() time.Time
+
+	sessionMu sync.Mutex
 }
 
 func (s *Service) now() time.Time {
@@ -62,6 +65,8 @@ func (s *Service) ensureInteractiveSession(ctx context.Context, agent registry.A
 	if s.Stores == nil {
 		return "", "", fmt.Errorf("%w: store pool not configured", delivery.ErrInvalidReply)
 	}
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
 	thread = sessionreg.TUIChatThread(agent.Name)
 	st, release, err := s.Stores.Acquire(agent.Workspace)
 	if err != nil {
@@ -168,10 +173,9 @@ func (s *Service) SendReply(ctx context.Context, req delivery.ReplyRequest) (map
 	if err != nil {
 		return nil, fmt.Errorf("send reply: %w", err)
 	}
-	now := s.now()
-	if err := s.Deliveries.MarkRead(d.ID, now); err != nil {
-		return nil, err
-	}
+	// The reply is already admitted; a read-state write failure must not turn
+	// an accepted reply into an error the UI retries as a duplicate.
+	_ = s.Deliveries.MarkRead(d.ID, s.now())
 	messageID := ""
 	if item != nil {
 		messageID = item.ID

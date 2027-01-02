@@ -154,6 +154,17 @@ func TestPresenceEndpoints(t *testing.T) {
 	if len(live) != 1 || live[0].Focused || live[0].ActiveSessionID != "ses_1" {
 		t.Fatalf("updated presence = %+v", live)
 	}
+	if live[0].Surface != "tui" || live[0].Server != "s1" || live[0].Location != "/ws" || live[0].InstallID != "inst" {
+		t.Fatalf("heartbeat overwrote omitted fields: %+v", live[0])
+	}
+	resp, out = doJSON(t, "POST", ts.URL+"/v1/presence/heartbeat", "secret-token", `{"clientId":"inst/inc","visible":false}`)
+	if resp.StatusCode != 200 || out["present"] != true {
+		t.Fatalf("heartbeat visible = %d %+v", resp.StatusCode, out)
+	}
+	live, _ = srv.cfg.Presence.List(time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC))
+	if len(live) != 1 || !live[0].Hidden || live[0].Surface != "tui" {
+		t.Fatalf("visible=false presence = %+v", live)
+	}
 
 	resp, _ = doJSON(t, "POST", ts.URL+"/v1/presence/unregister", "secret-token", `{"clientId":"inst/inc"}`)
 	if resp.StatusCode != 200 {

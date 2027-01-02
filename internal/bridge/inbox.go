@@ -246,14 +246,29 @@ func (s *Server) handlePresenceHeartbeat(w http.ResponseWriter, r *http.Request)
 	now := s.now()
 	var present bool
 	var err error
-	if req.Focused != nil || req.Hidden != nil || req.Minimized != nil || req.ActiveSessionID != nil || req.Location != "" || req.Workspace != "" || req.Surface != "" || req.Server != "" {
-		client := presence.Client{
-			ClientID:  req.ClientID,
-			Surface:   req.Surface,
-			Server:    req.Server,
-			Location:  req.Location,
-			Workspace: req.Workspace,
-			LastSeen:  now,
+	partial := req.Focused != nil || req.Hidden != nil || req.Minimized != nil || req.ActiveSessionID != nil ||
+		req.Location != "" || req.Workspace != "" || req.Surface != "" || req.Server != "" || req.Visible != nil
+	if partial {
+		client, found, getErr := store.Get(req.ClientID)
+		if getErr != nil {
+			writeError(w, http.StatusInternalServerError, "store_error", getErr.Error())
+			return
+		}
+		if !found {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "present": false})
+			return
+		}
+		if req.Surface != "" {
+			client.Surface = req.Surface
+		}
+		if req.Server != "" {
+			client.Server = req.Server
+		}
+		if req.Location != "" {
+			client.Location = req.Location
+		}
+		if req.Workspace != "" {
+			client.Workspace = req.Workspace
 		}
 		if req.Focused != nil {
 			client.Focused = *req.Focused
@@ -267,6 +282,13 @@ func (s *Server) handlePresenceHeartbeat(w http.ResponseWriter, r *http.Request)
 		if req.ActiveSessionID != nil {
 			client.ActiveSessionID = *req.ActiveSessionID
 		}
+		if req.Visible != nil {
+			client.Hidden = !*req.Visible
+		}
+		if req.Capabilities != nil {
+			client.Capabilities = req.Capabilities
+		}
+		client.LastSeen = now
 		present, err = store.UpdateFields(client, now)
 	} else {
 		present, err = store.Heartbeat(req.ClientID, now)
