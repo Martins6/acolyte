@@ -659,6 +659,8 @@ func TestDreamRoutineAuditsOnTurnError(t *testing.T) {
 			fmt.Fprint(w, `{"data":[{"id":"m1","type":"user","text":"hello"}],"cursor":{"next":null}}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_dream":
 			fmt.Fprint(w, `{"data":{"id":"ses_dream"}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_dream/message":
+			fmt.Fprint(w, `{"data":[],"cursor":{"next":null}}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_dream/synthetic":
 			writeRoutineFile(t, filepath.Join(ws, ".acolyte", "HEARTBEAT.md"), "poisoned")
 			fmt.Fprint(w, `{"data":{"id":"msg_analysis","sessionID":"ses_dream","type":"synthetic"}}`)

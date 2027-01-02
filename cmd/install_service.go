@@ -13,6 +13,7 @@ import (
 
 	"github.com/martins6/acolyte/internal/paths"
 	"github.com/martins6/acolyte/internal/service"
+	"github.com/martins6/acolyte/internal/sidecar"
 	"github.com/spf13/cobra"
 )
 
@@ -27,7 +28,7 @@ var installServiceCmd = &cobra.Command{
 	Short: "Install acolyte as a crash-restarting background service",
 	Long: `Install acolyte as a background service.
 
-The service runs 'acolyte start' for every registered agent, restarts it when
+The service runs 'acolyte serve' for every registered agent, restarts it when
 it crashes, and starts it automatically when you log in (macOS LaunchAgent or
 systemd user unit). With --system it starts at boot and requires root.
 
@@ -97,6 +98,9 @@ and the generated unit instead of writing anything.`,
 			return err
 		}
 		if err := runServiceCommands(plan); err != nil {
+			return err
+		}
+		if err := sidecar.WriteMarker(opts.Home, versionValue); err != nil {
 			return err
 		}
 		if opts.GOOS == "linux" && plan.Scope == service.ScopeUser {

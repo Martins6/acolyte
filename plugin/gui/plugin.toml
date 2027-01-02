@@ -1,0 +1,8 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "acolyte"
+name = "Acolyte"
+version = "0.1.0"
+contract = "1.23"
+entry = "init.js"
+description = "Acolyte inbox and status (placeholder)"
+capabilities = []

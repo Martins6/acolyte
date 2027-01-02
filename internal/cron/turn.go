@@ -142,6 +142,7 @@ func (s *Service) runPrompt(ctx context.Context, agent registry.Agent, st *store
 	generation := ""
 	turnConfig := opencode.TurnConfig{
 		Workspace:     agent.Workspace,
+		Thread:        thread,
 		OnInteraction: cronInteractionLogger(agent.Name, st),
 		OnAdmitted: func(admittedTurn opencode.Admitted) error {
 			// The callback means OpenCode accepted the input even if the marker

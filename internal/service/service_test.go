@@ -100,7 +100,7 @@ func TestRenderSystemdUser(t *testing.T) {
 		"RestartSec=5",
 		"Environment=\"HOME=/home/alice\"",
 		"Environment=\"ACOLYTE_HOME=/home/alice/.acolyte\"",
-		`ExecStart="/usr/local/bin/acolyte" "start"`,
+		`ExecStart="/usr/local/bin/acolyte" "serve"`,
 		"StandardOutput=journal",
 		"WantedBy=default.target",
 	} {
@@ -310,5 +310,29 @@ func TestSystemdEscapesSpecifiers(t *testing.T) {
 	}
 	if !strings.Contains(plan.Content, "100%%/") {
 		t.Fatalf("unit missing escaped percent:\n%s", plan.Content)
+	}
+}
+
+func TestStopArgs(t *testing.T) {
+	args, err := StopArgs(testOptions("darwin", ScopeUser))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(args, " "); got != "launchctl bootout gui/501/ai.acolyte.daemon" {
+		t.Fatalf("darwin stop args = %q", got)
+	}
+	args, err = StopArgs(testOptions("linux", ScopeUser))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(args, " "); got != "systemctl --user stop acolyte.service" {
+		t.Fatalf("linux user stop args = %q", got)
+	}
+	args, err = StopArgs(testOptions("linux", ScopeSystem))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(args, " "); got != "systemctl stop acolyte.service" {
+		t.Fatalf("linux system stop args = %q", got)
 	}
 }

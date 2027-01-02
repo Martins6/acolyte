@@ -130,6 +130,7 @@ func runRun(ctx context.Context, stdout, stderr io.Writer, text string, opts run
 	start := time.Now()
 	result, turnErr := client.RunUserTurn(ctx, sessionID, text, opencode.TurnConfig{
 		Workspace: agent.Workspace,
+		Thread:    thread,
 		Timeout:   opts.Timeout,
 	})
 	duration := time.Since(start)

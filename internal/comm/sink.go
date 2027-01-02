@@ -11,6 +11,7 @@ import (
 	"github.com/martins6/acolyte/internal/media"
 	"github.com/martins6/acolyte/internal/opencode"
 	"github.com/martins6/acolyte/internal/registry"
+	"github.com/martins6/acolyte/internal/sessionreg"
 	"github.com/martins6/acolyte/internal/store"
 	"github.com/martins6/acolyte/internal/store/commtg"
 )
@@ -42,6 +43,11 @@ type OutboxSink struct {
 	// before the synthetic input is admitted. Promotion uses it to persist the
 	// target session first.
 	OnSession func(sessionID string) error
+	// Thread is the explicit Acolyte thread key used when the caller did not
+	// pass a session id (default: inbox:<agent>). The session mapping for the
+	// thread is resolved or created; the interactive-session fallback is never
+	// used.
+	Thread string
 }
 
 // DeliveryError carries the final delivery payload when an outbox enqueue
@@ -152,19 +158,43 @@ func (s OutboxSink) Inbox(ctx context.Context, agent registry.Agent, sessionID, 
 	}
 	defer release()
 
+	thread := strings.TrimSpace(s.Thread)
 	if strings.TrimSpace(sessionID) == "" {
-		if session, ok, err := st.Orch().LatestUserSession(); err != nil {
+		if thread == "" {
+			thread = sessionreg.InboxThread(agent.Name)
+		}
+		session, ok, err := st.Orch().GetSessionByThread(thread)
+		if err != nil {
 			return "", "", err
-		} else if ok {
+		}
+		if ok {
 			sessionID = session.OpenCodeSessionID
 		}
+	} else if session, ok, err := st.Orch().GetSessionByOpenCodeID(sessionID); err != nil {
+		return "", "", err
+	} else if ok {
+		thread = session.Thread
+	} else if thread == "" {
+		return "", "", fmt.Errorf("comm: session %s has no Acolyte thread mapping; cannot admit headless work", sessionID)
+	}
+	if err := sessionreg.GuardHeadless(sessionreg.Admission{Thread: thread}); err != nil {
+		return "", "", err
 	}
 	cfg := opencode.TurnConfig{
 		Workspace:   agent.Workspace,
+		Thread:      thread,
 		Timeout:     s.Timeout,
 		Permissions: s.Permissions,
 	}
-	cfg.OnSession = s.OnSession
+	cfg.OnSession = func(id string) error {
+		if s.OnSession != nil {
+			if err := s.OnSession(id); err != nil {
+				return err
+			}
+		}
+		_, err := st.Orch().UpsertSession(thread, id, s.now())
+		return err
+	}
 	cfg.OnInteraction = InteractionRecorder(agent, st)
 	if s.Activity != nil {
 		recorder := *s.Activity

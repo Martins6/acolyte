@@ -213,7 +213,7 @@ func (r *Router) HandleInbound(ctx context.Context, agent registry.Agent, env en
 	// Turns are not bounded by wall-clock time. A long tool run is legitimate
 	// work, and the recovery marker plus the channel's slow-turn notice cover
 	// the "still running" case without killing it.
-	cfg := opencode.TurnConfig{Workspace: agent.Workspace}
+	cfg := opencode.TurnConfig{Workspace: agent.Workspace, Thread: env.Thread}
 	cfg.OnInteraction = InteractionRecorder(agent, st)
 	if r.events != nil {
 		cfg.OnEvent = r.events(agent, st)

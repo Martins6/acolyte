@@ -54,7 +54,7 @@ func launchdPlist(opts Options, logPath, errPath string) string {
 	writePlistString(&b, "  ", "Label", Label)
 
 	b.WriteString("  <key>ProgramArguments</key>\n  <array>\n")
-	for _, arg := range []string{opts.Binary, "start", "--log-file", logPath} {
+	for _, arg := range []string{opts.Binary, "serve", "--log-file", logPath} {
 		writePlistString(&b, "    ", "", arg)
 	}
 	b.WriteString("  </array>\n")
