@@ -83,7 +83,7 @@ export default Plugin.define({
               codemode: codemodeOptions(tool),
             },
             execute: async (input, context) => {
-              const result = await withBridge((client) => client.callTool(tool.name, input, context.signal))
+              const result = await withBridge((client) => client.callTool(tool.name, input, context.signal, directory))
               return result.metadata
                 ? { content: result.content, metadata: result.metadata }
                 : { content: result.content }

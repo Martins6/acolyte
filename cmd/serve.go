@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/martins6/acolyte/internal/board"
 	"github.com/martins6/acolyte/internal/bridge"
 	"github.com/martins6/acolyte/internal/delivery"
 	"github.com/martins6/acolyte/internal/logging"
@@ -154,6 +155,22 @@ func runServe(out io.Writer, workspaceFlag string, detached bool, logFile string
 		return fmt.Errorf("serve: open presence store: %w", err)
 	}
 	defer presenceStore.Close()
+	boardStore, err := board.OpenDefault()
+	if err != nil {
+		return fmt.Errorf("serve: open board store: %w", err)
+	}
+	defer boardStore.Close()
+	if err := registerAcolyteTools(registry, daemonRuntime, deliveryStore, boardStore); err != nil {
+		return fmt.Errorf("serve: register tools: %w", err)
+	}
+	if err := registry.RegisterSkill(plugin.SkillDescriptor{
+		ID:          "acolyte-setup",
+		Name:        "Acolyte setup",
+		Description: "Guided setup for persona, Telegram, board/handoff and verification",
+		Content:     setupSkillContent,
+	}); err != nil {
+		return fmt.Errorf("serve: register setup skill: %w", err)
+	}
 	replySvc := &userreply.Service{
 		Deliveries: deliveryStore,
 		Registry:   daemonRuntime.registry,

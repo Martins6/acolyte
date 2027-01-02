@@ -21,6 +21,14 @@ import (
 )
 
 // ServerConfig configures a bridge Server.
+type workspaceContextKey struct{}
+
+// WorkspaceFromContext returns the calling workspace forwarded by the plugin.
+func WorkspaceFromContext(ctx context.Context) string {
+	v, _ := ctx.Value(workspaceContextKey{}).(string)
+	return v
+}
+
 type ServerConfig struct {
 	Registry     *plugin.Registry
 	Hub          *EventHub
@@ -73,6 +81,9 @@ func (s *Server) Handler() http.Handler {
 		if !s.authorized(r) {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token")
 			return
+		}
+		if workspace := strings.TrimSpace(r.Header.Get("X-Acolyte-Workspace")); workspace != "" {
+			r = r.WithContext(context.WithValue(r.Context(), workspaceContextKey{}, workspace))
 		}
 		s.mux.ServeHTTP(w, r)
 	})
