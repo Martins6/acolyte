@@ -309,6 +309,11 @@ func registerAcolyteTools(reg *plugin.Registry, rt *daemonRuntime, deliveries *d
 			st, release, err := rt.pool.Acquire(target.Workspace)
 			if err != nil {
 				log.Printf("handoff %s: open target store: %v", post.ID, err)
+				persistCtx, persistCancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer persistCancel()
+				if entry, appendErr := boardStore.AppendMessage(persistCtx, targetActor, post.ID, board.AppendMessageInput{Text: fmt.Sprintf("handoff failed: %v", err)}); appendErr == nil {
+					_, _ = boardStore.Enqueue(persistCtx, entry)
+				}
 				return
 			}
 			sessionID := ""
@@ -334,12 +339,14 @@ func registerAcolyteTools(reg *plugin.Registry, rt *daemonRuntime, deliveries *d
 			if strings.TrimSpace(result) == "" {
 				return
 			}
-			entry, err := boardStore.AppendMessage(bgCtx, targetActor, post.ID, board.AppendMessageInput{Text: result})
+			persistCtx, persistCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer persistCancel()
+			entry, err := boardStore.AppendMessage(persistCtx, targetActor, post.ID, board.AppendMessageInput{Text: result})
 			if err != nil {
 				log.Printf("handoff %s: append result: %v", post.ID, err)
 				return
 			}
-			if _, err := boardStore.Enqueue(bgCtx, entry); err != nil {
+			if _, err := boardStore.Enqueue(persistCtx, entry); err != nil {
 				log.Printf("handoff %s: enqueue result: %v", post.ID, err)
 			}
 		}()
