@@ -75,7 +75,7 @@ func systemdUnit(opts Options) string {
 	}
 
 	fmt.Fprintf(&b, "WorkingDirectory=%s\n", systemdQuote(opts.Home, false))
-	fmt.Fprintf(&b, "ExecStart=%s %s\n", systemdQuote(opts.Binary, true), systemdQuote("start", true))
+	fmt.Fprintf(&b, "ExecStart=%s %s\n", systemdQuote(opts.Binary, true), systemdQuote("serve", true))
 	b.WriteString("Restart=always\n")
 	b.WriteString("RestartSec=5\n")
 	b.WriteString("SyslogIdentifier=" + ServiceID + "\n")

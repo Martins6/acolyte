@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/martins6/acolyte/internal/paths"
+	"github.com/martins6/acolyte/internal/sidecar"
 	"github.com/martins6/acolyte/internal/updater"
 	"github.com/spf13/cobra"
 )
@@ -92,7 +95,18 @@ applying it. Run 'acolyte update' explicitly to perform the upgrade.`,
 		}
 
 		fmt.Printf("Updated to %s.\n", rel.Tag)
-		if !updateRestart {
+		if info, ok := sidecar.RunningBridge(mustHome()); ok {
+			if stopped, err := sidecar.StopForRestart(mustHome()); err != nil || !stopped {
+				fmt.Printf("warning: could not stop the running sidecar (pid %d): %v\n", info.PID, err)
+			} else if exe, err := os.Executable(); err == nil {
+				logPath := filepath.Join(mustHome(), "logs", "sidecar.log")
+				if _, err := sidecar.StartDetached(mustHome(), exe, []string{"serve"}, logPath); err != nil {
+					fmt.Printf("warning: sidecar stopped but could not be restarted: %v\n", err)
+				} else {
+					fmt.Println("Restarted the Acolyte sidecar on the new version.")
+				}
+			}
+		} else if !updateRestart {
 			exe, _ := os.Executable()
 			fmt.Printf("Restart the bot to use the new version. (binary at %s)\n", exe)
 		}
@@ -133,6 +147,14 @@ func filterUpdateArg(argv []string) []string {
 		out = append(out, a)
 	}
 	return out
+}
+
+func mustHome() string {
+	home, err := paths.Home()
+	if err != nil {
+		return ""
+	}
+	return home
 }
 
 func confirmPrompt(in io.Reader, out io.Writer, prompt string) bool {

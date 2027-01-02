@@ -8,8 +8,8 @@ is kept thin and pinned to one release.
 
 | Item | Value |
 | ---- | ----- |
-| OpenCode version | `2.2.7` |
-| Vendored spec | [`internal/opencode/contract/openapi-v2.2.7.json`](../../internal/opencode/contract/openapi-v2.2.7.json) |
+| OpenCode version | `2.7.0` |
+| Vendored spec | [`internal/opencode/contract/openapi-v2.7.0.json`](../../internal/opencode/contract/openapi-v2.7.0.json) |
 | Version constant | `opencode.PinnedOpenCodeVersion` |
 | SHA-256 constant | `opencode.PinnedOpenAPISHA256` |
 | Contract test | `TestPinnedOpenAPIContract` in `internal/opencode/contract_test.go` |

@@ -93,6 +93,26 @@ func Render(opts Options) (Plan, error) {
 	}
 }
 
+// StopArgs returns the service-manager command arguments that stop the
+// installed unit for opts.
+func StopArgs(opts Options) ([]string, error) {
+	if err := applyDefaults(&opts); err != nil {
+		return nil, err
+	}
+	switch opts.GOOS {
+	case "darwin":
+		return []string{"launchctl", "bootout", domainTarget(opts) + "/" + Label}, nil
+	case "linux":
+		args := []string{"systemctl"}
+		if opts.Scope == ScopeUser {
+			args = append(args, "--user")
+		}
+		return append(args, "stop", UnitName), nil
+	default:
+		return nil, fmt.Errorf("service: unsupported platform %q (supported: linux, darwin)", opts.GOOS)
+	}
+}
+
 // Manual renders the plan as copy-paste instructions.
 func (p Plan) Manual() string {
 	var b strings.Builder

@@ -13,6 +13,7 @@ import (
 	"github.com/martins6/acolyte/internal/comm"
 	"github.com/martins6/acolyte/internal/opencode"
 	"github.com/martins6/acolyte/internal/registry"
+	"github.com/martins6/acolyte/internal/sessionreg"
 	"github.com/martins6/acolyte/internal/storepool"
 	"github.com/martins6/acolyte/internal/workspace"
 	"github.com/spf13/cobra"
@@ -400,6 +401,7 @@ func runBoardInboxPromote(ctx context.Context, w io.Writer, opts boardInboxPromo
 	sink := comm.OutboxSink{
 		Stores:      pool,
 		Turn:        client,
+		Thread:      sessionreg.PromoteThread(agent.Name),
 		Timeout:     boardPromotionAdmissionBudget,
 		Permissions: boardPromotionPermissions(),
 		OnSession: func(sessionID string) error {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/martins6/acolyte/internal/comm"
+	"github.com/martins6/acolyte/internal/sessionreg"
 	"github.com/martins6/acolyte/internal/storepool"
 	"github.com/spf13/cobra"
 )
@@ -63,7 +64,7 @@ func runInbox(ctx context.Context, w io.Writer, text, agentName, workspace, sess
 	if err != nil {
 		return fmt.Errorf("opencode service unavailable: %w", err)
 	}
-	sink := comm.OutboxSink{Stores: pool, Turn: client}
+	sink := comm.OutboxSink{Stores: pool, Turn: client, Thread: sessionreg.InboxThread(agent.Name)}
 	reply, resultSession, err := sink.Inbox(ctx, agent, sessionID, text, map[string]any{"channel": "inbox"})
 	if err != nil {
 		return err

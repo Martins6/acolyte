@@ -198,7 +198,7 @@ debugging.
 - **Long-running daemon ↔ long-running service** (matches autostart). No spawn-per-turn overhead or
   5-minute timeout.
 
-**Key endpoints (pinned OpenCode 2.2.7):** `POST /api/session`, `GET /api/session` (including
+**Key endpoints (pinned OpenCode 2.7.0):** `POST /api/session`, `GET /api/session` (including
 `parentID` for descendant discovery), `GET|PATCH /api/session/{id}`,
 `POST /api/session/{id}/prompt` (real user turns), `POST /api/session/{id}/synthetic` (external
 events), `GET /api/session/{id}/inbox`, `GET /api/session/{id}/message`,
@@ -229,7 +229,7 @@ events), `GET /api/session/{id}/inbox`, `GET /api/session/{id}/message`,
 
 ### 5.2 Spike validation — `synthetic`/`inbox` reach the model ✅ (2026-11-05)
 
-**Validated live against OpenCode v2.2.5 in the spike; the pinned contract is v2.2.7.** A `synthetic` external event
+**Validated live against OpenCode v2.2.5 in the spike; the pinned contract is v2.7.0.** A `synthetic` external event
 **reaches the model and triggers an agent reaction** — it is _not_ filtered from the prompt.
 
 **Evidence:** injecting a synthetic carrying a canary produced an assistant turn whose **reasoning
@@ -973,7 +973,7 @@ notify-user`** = user-only, never agent, never session (v0 `notify`) (§10.4).
     `HEARTBEAT.md` scaffold, or board `args.heartbeat` block remains. Legacy heartbeat routine jobs
     are deleted on adoption or cron startup; a legacy `.acolyte/HEARTBEAT.md` is migrated to
     `.acolyte/archive/HEARTBEAT.md` (outside the `.acolyte/*.md` instruction glob) (§10.3).
-27. **The OpenCode V2 contract is pinned** to `2.2.7`: the release's `/openapi.json` is vendored
+27. **The OpenCode V2 contract is pinned** to `2.7.0`: the release's `/openapi.json` is vendored
     under `internal/opencode/contract/`, guarded by a hash + path/schema contract test, and CI
     installs the same version (§5.1, `docs/opencode/v2-contract.md`).
 28. **Media lives under `media/`**: inbound files in `media/inbound/<type>/`, outbound images in

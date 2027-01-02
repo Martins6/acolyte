@@ -16,6 +16,7 @@ import (
 	"github.com/martins6/acolyte/internal/paths"
 	"github.com/martins6/acolyte/internal/registry"
 	"github.com/martins6/acolyte/internal/routine"
+	"github.com/martins6/acolyte/internal/sidecar"
 	"github.com/martins6/acolyte/internal/storepool"
 	"github.com/martins6/acolyte/internal/updater"
 	"github.com/spf13/cobra"
@@ -44,6 +45,16 @@ Press Ctrl+C to stop gracefully.`,
 		if err != nil {
 			return err
 		}
+
+		home, err := paths.Home()
+		if err != nil {
+			return err
+		}
+		daemonLock, err := sidecar.AcquireLock(home)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = daemonLock.Release() }()
 
 		if startLogFile != "" {
 			logPath, err := paths.Abs(startLogFile)

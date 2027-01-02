@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/martins6/acolyte/internal/lock"
+	"github.com/martins6/acolyte/internal/sessionreg"
 )
 
 // ErrTurnTruncated reports that a turn's marker was delivered but lies older
@@ -63,9 +64,16 @@ type Admitted struct {
 
 type TurnConfig struct {
 	Workspace string
-	Agent     string
-	Provider  string
-	Model     string
+	// Thread is the Acolyte conversation thread key used for ownership
+	// classification (e.g. telegram:<chat>, cron:<job>, tui-chat:<agent>).
+	// Empty keeps the legacy behavior without a class guard.
+	Thread string
+	// Interactive marks a user-owned interactive turn: no headless interaction
+	// settlement, no per-turn settings sync, and no session permission swap.
+	Interactive bool
+	Agent       string
+	Provider    string
+	Model       string
 	// Timeout, when positive, bounds the turn with an additional deadline.
 	// Zero leaves the caller's context as the only deadline.
 	Timeout time.Duration
@@ -139,6 +147,17 @@ type TurnResult struct {
 	ToolActivity []ToolActivity
 }
 
+func guardTurnClass(cfg TurnConfig) error {
+	thread := strings.TrimSpace(cfg.Thread)
+	if thread == "" {
+		return nil
+	}
+	if cfg.Interactive {
+		return sessionreg.GuardInteractive(thread, "")
+	}
+	return sessionreg.GuardHeadless(sessionreg.Admission{Thread: thread})
+}
+
 // RunUserTurn drives one real user turn: ensure session, sync agent/model,
 // admit a prompt, wait for the agent loop to go idle, and collect the reply.
 // An empty sessionID creates a fresh session rooted at cfg.Workspace.
@@ -166,6 +185,10 @@ func (c *Client) RunUserTurn(ctx context.Context, sessionID, text string, cfg Tu
 			err = errors.Join(err, fmt.Errorf("opencode: release session lock: %w", releaseErr))
 		}
 	}()
+
+	if err := guardTurnClass(cfg); err != nil {
+		return nil, err
+	}
 
 	// Existing sessions are locked before any session mutation so two
 	// callers cannot interleave prompts on the same conversation.
@@ -212,34 +235,36 @@ func (c *Client) RunUserTurn(ctx context.Context, sessionID, text string, cfg Tu
 		}
 	}()
 
-	if created {
-		stopSettler = settler.start(turnCtx, cancelTurn)
-		settlerStarted = true
-	} else {
-		settled, sweepErr := c.preSweepTurn(turnCtx, settler)
-		if sweepErr != nil {
-			return &TurnResult{SessionID: info.ID}, sweepErr
-		}
-		stopSettler = settler.start(turnCtx, cancelTurn)
-		settlerStarted = true
-		if settled > 0 {
-			if err := c.waitSettledSessionIdle(turnCtx, info.ID); err != nil {
-				return &TurnResult{SessionID: info.ID}, err
+	if !cfg.Interactive {
+		if created {
+			stopSettler = settler.start(turnCtx, cancelTurn)
+			settlerStarted = true
+		} else {
+			settled, sweepErr := c.preSweepTurn(turnCtx, settler)
+			if sweepErr != nil {
+				return &TurnResult{SessionID: info.ID}, sweepErr
+			}
+			stopSettler = settler.start(turnCtx, cancelTurn)
+			settlerStarted = true
+			if settled > 0 {
+				if err := c.waitSettledSessionIdle(turnCtx, info.ID); err != nil {
+					return &TurnResult{SessionID: info.ID}, err
+				}
 			}
 		}
-	}
 
-	if !created {
-		if err := c.syncSessionSettings(turnCtx, info, cfg); err != nil {
-			return &TurnResult{SessionID: info.ID}, turnCause(turnCtx, err)
+		if !created {
+			if err := c.syncSessionSettings(turnCtx, info, cfg); err != nil {
+				return &TurnResult{SessionID: info.ID}, turnCause(turnCtx, err)
+			}
 		}
-	}
 
-	restoreFn, restoreErr := c.restrictSession(turnCtx, info, cfg.Permissions)
-	if restoreErr != nil {
-		return &TurnResult{SessionID: info.ID}, turnCause(turnCtx, restoreErr)
+		restoreFn, restoreErr := c.restrictSession(turnCtx, info, cfg.Permissions)
+		if restoreErr != nil {
+			return &TurnResult{SessionID: info.ID}, turnCause(turnCtx, restoreErr)
+		}
+		restore = restoreFn
 	}
-	restore = restoreFn
 
 	stopEvents := c.startEventObserver(turnCtx, info.ID, cfg.OnEvent)
 	defer stopEvents()
@@ -266,8 +291,10 @@ func (c *Client) RunUserTurn(ctx context.Context, sessionID, text string, cfg Tu
 		return turn, stopErr
 	}
 	settlerStopped = true
-	if sweepErr := settler.finalSweep(turnCtx); sweepErr != nil {
-		return turn, fmt.Errorf("%w: final sweep: %v", ErrInteractionUnsettled, sweepErr)
+	if !cfg.Interactive {
+		if sweepErr := settler.finalSweep(turnCtx); sweepErr != nil {
+			return turn, fmt.Errorf("%w: final sweep: %v", ErrInteractionUnsettled, sweepErr)
+		}
 	}
 
 	if cfg.OnCollected != nil {
@@ -290,6 +317,10 @@ func (c *Client) RunSyntheticTurn(ctx context.Context, sessionID string, ev Synt
 
 	turnCtx, cancelTurn := context.WithCancelCause(ctx)
 	defer cancelTurn(nil)
+
+	if err := guardTurnClass(cfg); err != nil {
+		return nil, err
+	}
 
 	var held *lock.Lock
 	defer func() {
@@ -365,34 +396,36 @@ func (c *Client) RunSyntheticTurn(ctx context.Context, sessionID string, ev Synt
 		}
 	}()
 
-	if created {
-		stopSettler = settler.start(turnCtx, cancelTurn)
-		settlerStarted = true
-	} else {
-		settled, sweepErr := c.preSweepTurn(turnCtx, settler)
-		if sweepErr != nil {
-			return &TurnResult{SessionID: info.ID}, sweepErr
-		}
-		stopSettler = settler.start(turnCtx, cancelTurn)
-		settlerStarted = true
-		if settled > 0 {
-			if err := c.waitSettledSessionIdle(turnCtx, info.ID); err != nil {
-				return &TurnResult{SessionID: info.ID}, err
+	if !cfg.Interactive {
+		if created {
+			stopSettler = settler.start(turnCtx, cancelTurn)
+			settlerStarted = true
+		} else {
+			settled, sweepErr := c.preSweepTurn(turnCtx, settler)
+			if sweepErr != nil {
+				return &TurnResult{SessionID: info.ID}, sweepErr
+			}
+			stopSettler = settler.start(turnCtx, cancelTurn)
+			settlerStarted = true
+			if settled > 0 {
+				if err := c.waitSettledSessionIdle(turnCtx, info.ID); err != nil {
+					return &TurnResult{SessionID: info.ID}, err
+				}
 			}
 		}
-	}
 
-	if !created {
-		if err := c.syncSessionSettings(turnCtx, info, cfg); err != nil {
-			return &TurnResult{SessionID: info.ID}, turnCause(turnCtx, err)
+		if !created {
+			if err := c.syncSessionSettings(turnCtx, info, cfg); err != nil {
+				return &TurnResult{SessionID: info.ID}, turnCause(turnCtx, err)
+			}
 		}
-	}
 
-	restoreFn, restoreErr := c.restrictSession(turnCtx, info, cfg.Permissions)
-	if restoreErr != nil {
-		return &TurnResult{SessionID: info.ID}, turnCause(turnCtx, restoreErr)
+		restoreFn, restoreErr := c.restrictSession(turnCtx, info, cfg.Permissions)
+		if restoreErr != nil {
+			return &TurnResult{SessionID: info.ID}, turnCause(turnCtx, restoreErr)
+		}
+		restore = restoreFn
 	}
-	restore = restoreFn
 
 	stopEvents := c.startEventObserver(turnCtx, info.ID, cfg.OnEvent)
 	defer stopEvents()
@@ -428,8 +461,10 @@ func (c *Client) RunSyntheticTurn(ctx context.Context, sessionID string, ev Synt
 		return turn, stopErr
 	}
 	settlerStopped = true
-	if sweepErr := settler.finalSweep(turnCtx); sweepErr != nil {
-		return turn, fmt.Errorf("%w: final sweep: %v", ErrInteractionUnsettled, sweepErr)
+	if !cfg.Interactive {
+		if sweepErr := settler.finalSweep(turnCtx); sweepErr != nil {
+			return turn, fmt.Errorf("%w: final sweep: %v", ErrInteractionUnsettled, sweepErr)
+		}
 	}
 
 	if cfg.OnCollected != nil {

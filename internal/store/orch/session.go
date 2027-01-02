@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/martins6/acolyte/internal/sessionreg"
 )
 
 // Session maps a conversation/thread key to an OpenCode session.
@@ -13,6 +15,7 @@ type Session struct {
 	ID                string    `json:"id"`
 	Thread            string    `json:"thread"`
 	OpenCodeSessionID string    `json:"opencode_session_id"`
+	Class             string    `json:"class"`
 	CreatedAt         time.Time `json:"created_at"`
 	LastActiveAt      time.Time `json:"last_active_at"`
 }
@@ -20,7 +23,7 @@ type Session struct {
 // ErrSessionNotFound means no session matches the thread.
 var ErrSessionNotFound = errors.New("orch: session not found")
 
-const sessionColumns = `id, thread, opencode_session_id, created_at, last_active_at`
+const sessionColumns = `id, thread, opencode_session_id, class, created_at, last_active_at`
 
 // GetSessionByThread returns the mapping for a thread.
 func (s *Store) GetSessionByThread(thread string) (Session, bool, error) {
@@ -30,7 +33,7 @@ func (s *Store) GetSessionByThread(thread string) (Session, bool, error) {
 	}
 	var session Session
 	err := s.db.QueryRow(`SELECT `+sessionColumns+` FROM orch_sessions WHERE thread = ?`, thread).Scan(
-		&session.ID, &session.Thread, &session.OpenCodeSessionID, &session.CreatedAt, &session.LastActiveAt,
+		&session.ID, &session.Thread, &session.OpenCodeSessionID, &session.Class, &session.CreatedAt, &session.LastActiveAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, false, nil
@@ -50,7 +53,7 @@ func (s *Store) GetSessionByOpenCodeID(opencodeSessionID string) (Session, bool,
 	var session Session
 	err := s.db.QueryRow(`SELECT `+sessionColumns+` FROM orch_sessions
 		WHERE opencode_session_id = ? ORDER BY last_active_at DESC LIMIT 1`, opencodeSessionID).Scan(
-		&session.ID, &session.Thread, &session.OpenCodeSessionID, &session.CreatedAt, &session.LastActiveAt,
+		&session.ID, &session.Thread, &session.OpenCodeSessionID, &session.Class, &session.CreatedAt, &session.LastActiveAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, false, nil
@@ -72,7 +75,7 @@ func (s *Store) GetTelegramSessionByOpenCodeID(opencodeSessionID string) (Sessio
 	err := s.db.QueryRow(`SELECT `+sessionColumns+` FROM orch_sessions
 		WHERE opencode_session_id = ? AND thread LIKE 'telegram:%'
 		ORDER BY last_active_at DESC LIMIT 1`, opencodeSessionID).Scan(
-		&session.ID, &session.Thread, &session.OpenCodeSessionID, &session.CreatedAt, &session.LastActiveAt,
+		&session.ID, &session.Thread, &session.OpenCodeSessionID, &session.Class, &session.CreatedAt, &session.LastActiveAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, false, nil
@@ -95,7 +98,7 @@ func (s *Store) ListSessions() ([]Session, error) {
 	var sessions []Session
 	for rows.Next() {
 		var session Session
-		if err := rows.Scan(&session.ID, &session.Thread, &session.OpenCodeSessionID,
+		if err := rows.Scan(&session.ID, &session.Thread, &session.OpenCodeSessionID, &session.Class,
 			&session.CreatedAt, &session.LastActiveAt); err != nil {
 			return nil, fmt.Errorf("orch: scan session: %w", err)
 		}
@@ -112,33 +115,13 @@ func (s *Store) LatestSession() (Session, bool, error) {
 	var session Session
 	err := s.db.QueryRow(`SELECT `+sessionColumns+` FROM orch_sessions
 		ORDER BY last_active_at DESC LIMIT 1`).Scan(
-		&session.ID, &session.Thread, &session.OpenCodeSessionID, &session.CreatedAt, &session.LastActiveAt,
+		&session.ID, &session.Thread, &session.OpenCodeSessionID, &session.Class, &session.CreatedAt, &session.LastActiveAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, false, nil
 	}
 	if err != nil {
 		return Session{}, false, fmt.Errorf("orch: get latest session: %w", err)
-	}
-	return session, true, nil
-}
-
-// LatestUserSession returns the most recently active non-cron, non-board
-// session. Dedicated board/routine sessions are deliberately excluded: they
-// are background workers, not the agent's main conversation.
-func (s *Store) LatestUserSession() (Session, bool, error) {
-	var session Session
-	err := s.db.QueryRow(`SELECT `+sessionColumns+` FROM orch_sessions
-		WHERE thread NOT LIKE 'cron:%' AND thread NOT LIKE 'heartbeat:%'
-		  AND thread NOT LIKE 'board:%'
-		ORDER BY last_active_at DESC LIMIT 1`).Scan(
-		&session.ID, &session.Thread, &session.OpenCodeSessionID, &session.CreatedAt, &session.LastActiveAt,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Session{}, false, nil
-	}
-	if err != nil {
-		return Session{}, false, fmt.Errorf("orch: get latest user session: %w", err)
 	}
 	return session, true, nil
 }
@@ -158,13 +141,15 @@ func (s *Store) UpsertSession(thread, opencodeSessionID string, at time.Time) (S
 	}
 
 	id := newID()
+	class := string(sessionreg.ClassifyThread(thread))
 	_, err := s.db.Exec(`INSERT INTO orch_sessions
-		(id, thread, opencode_session_id, created_at, last_active_at)
-		VALUES (?, ?, ?, ?, ?)
+		(id, thread, opencode_session_id, class, created_at, last_active_at)
+		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(thread) DO UPDATE SET
 			opencode_session_id = excluded.opencode_session_id,
+			class = excluded.class,
 			last_active_at = excluded.last_active_at`,
-		id, thread, opencodeSessionID, at, at,
+		id, thread, opencodeSessionID, class, at, at,
 	)
 	if err != nil {
 		return Session{}, fmt.Errorf("orch: upsert session %q: %w", thread, err)

@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-//go:embed contract/openapi-v2.2.7.json
+//go:embed contract/openapi-v2.7.0.json
 var pinnedOpenAPI embed.FS
 
 type openAPISpec struct {
@@ -24,7 +24,7 @@ type openAPISpec struct {
 }
 
 func TestPinnedOpenAPIContract(t *testing.T) {
-	raw, err := pinnedOpenAPI.ReadFile("contract/openapi-v2.2.7.json")
+	raw, err := pinnedOpenAPI.ReadFile("contract/openapi-v2.7.0.json")
 	if err != nil {
 		t.Fatalf("read pinned OpenAPI spec: %v", err)
 	}

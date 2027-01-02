@@ -10,7 +10,7 @@ import (
 
 const (
 	module  = "orch"
-	version = 6
+	version = 7
 )
 
 // Migrate creates or upgrades the orchestrator schema.
@@ -62,6 +62,12 @@ func Migrate(db *sql.DB) error {
 			return fmt.Errorf("orch: migrate to version 6: %w", err)
 		}
 		current = 6
+	}
+	if current < 7 {
+		if err := migrateV7(db); err != nil {
+			return fmt.Errorf("orch: migrate to version 7: %w", err)
+		}
+		current = 7
 	}
 	if _, err := db.Exec(`INSERT INTO schema_meta (module, version) VALUES (?, ?)
 		ON CONFLICT(module) DO UPDATE SET version = excluded.version`, module, version); err != nil {
@@ -254,3 +260,26 @@ CREATE TABLE IF NOT EXISTS orch_cron_routes (
 );
 CREATE INDEX IF NOT EXISTS idx_orch_cron_routes_due ON orch_cron_routes(delivered_at, next_attempt_at);
 `
+
+// migrateV7 records the ownership class of existing session mappings so the
+// headless admission guard can tell sidecar-owned threads apart from
+// user-owned interactive conversations. Existing mappings are adopted
+// idempotently: sidecar prefixes become headless, everything else interactive.
+func migrateV7(db *sql.DB) error {
+	columns, err := tableColumns(db, "orch_sessions")
+	if err != nil {
+		return err
+	}
+	if !columns["class"] {
+		if _, err := db.Exec(`ALTER TABLE orch_sessions ADD COLUMN class TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	_, err = db.Exec(`UPDATE orch_sessions SET class = CASE
+		WHEN thread LIKE 'telegram:%' OR thread LIKE 'cron:%' OR thread LIKE 'persona:%'
+		  OR thread LIKE 'handoff:%' OR thread LIKE 'inbox:%' OR thread LIKE 'promote:%'
+		  OR thread LIKE 'board:%' OR thread LIKE 'cli:%' THEN 'headless'
+		ELSE 'interactive' END
+		WHERE class = ''`)
+	return err
+}
