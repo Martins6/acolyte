@@ -4,6 +4,7 @@
 package bridge
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -14,7 +15,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/martins6/acolyte/internal/delivery"
 	"github.com/martins6/acolyte/internal/plugin"
+	"github.com/martins6/acolyte/internal/presence"
 )
 
 // ServerConfig configures a bridge Server.
@@ -25,6 +28,16 @@ type ServerConfig struct {
 	Version      string
 	Workspace    string
 	MaxBodyBytes int64
+	Deliveries   *delivery.Store
+	Presence     *presence.Store
+	Reply        ReplyService
+	Now          func() time.Time
+}
+
+// ReplyService prepares and sends user-authored replies to deliveries.
+type ReplyService interface {
+	PrepareReply(ctx context.Context, deliveryID string) (map[string]any, error)
+	SendReply(ctx context.Context, req delivery.ReplyRequest) (map[string]any, error)
 }
 
 // Server serves the bridge HTTP API.
@@ -86,6 +99,17 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/tools/{name}", s.handleTool)
 	s.mux.HandleFunc("POST /v1/commands/{name}", s.handleCommand)
 	s.mux.HandleFunc("GET /v1/events", s.handleEvents)
+	s.mux.HandleFunc("POST /v1/deliveries", s.handleDeliveryAdd)
+	s.mux.HandleFunc("POST /v1/deliveries/list", s.handleDeliveryList)
+	s.mux.HandleFunc("POST /v1/deliveries/mark-read", s.handleDeliveryMarkRead)
+	s.mux.HandleFunc("POST /v1/deliveries/prepare-reply", s.handleDeliveryPrepareReply)
+	s.mux.HandleFunc("POST /v1/deliveries/reply", s.handleDeliveryReply)
+	s.mux.HandleFunc("POST /v1/presence/register", s.handlePresenceRegister)
+	s.mux.HandleFunc("POST /v1/presence/heartbeat", s.handlePresenceHeartbeat)
+	s.mux.HandleFunc("POST /v1/presence/unregister", s.handlePresenceUnregister)
+	s.mux.HandleFunc("POST /v1/presence/list", s.handlePresenceList)
+	s.mux.HandleFunc("POST /v1/notify/claim", s.handleNotifyClaim)
+	s.mux.HandleFunc("POST /v1/notify/result", s.handleNotifyResult)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {

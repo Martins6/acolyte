@@ -65,6 +65,9 @@ type interactionSettler struct {
 	client        *Client
 	rootSessionID string
 	onInteraction func(InteractionSettlement)
+	// guard, when non-nil, runs before every sweep. A non-nil error aborts the
+	// headless turn immediately without settling any pending interaction.
+	guard func(context.Context) error
 }
 
 func newInteractionSettler(client *Client, rootSessionID string, onInteraction func(InteractionSettlement)) *interactionSettler {
@@ -305,6 +308,14 @@ func (s *interactionSettler) start(ctx context.Context, fail func(error)) func()
 			case <-ticker.C:
 			}
 			sweepCtx, sweepCancel := context.WithTimeout(loopCtx, interactionSweepTimeout)
+			if s.guard != nil {
+				if guardErr := s.guard(sweepCtx); guardErr != nil {
+					sweepCancel()
+					s.record(InteractionSettlement{Kind: "guard", Action: "aborted", Err: guardErr})
+					fail(guardErr)
+					return
+				}
+			}
 			_, err := s.sweep(sweepCtx)
 			sweepCancel()
 			if loopCtx.Err() != nil {

@@ -87,7 +87,7 @@ func TestPinnedOpenAPIContract(t *testing.T) {
 	requireRequestBodyProperties(t, spec,
 		"/api/session/{sessionID}/synthetic", "post", "text", "description", "metadata", "delivery")
 	requireRequestBodyProperties(t, spec,
-		"/api/session/{sessionID}", "patch", "permissions")
+		"/api/session/{sessionID}", "patch", "permissions", "metadata", "title")
 	requireRequestBodyProperties(t, spec,
 		"/api/session/{sessionID}/agent", "post", "agent")
 	requireRequestBodyProperties(t, spec,

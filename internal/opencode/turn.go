@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/martins6/acolyte/internal/lock"
@@ -224,6 +227,46 @@ func (c *Client) userOriginInput(ctx context.Context, sessionID, thread string) 
 	return false, nil
 }
 
+// userOriginAfter reports whether a human user message was admitted after
+// markerID. It walks newest-first until the marker is found; if the page cap
+// is hit before the marker, provenance is unknown and it fails closed.
+func (c *Client) userOriginAfter(ctx context.Context, sessionID, markerID string) (bool, error) {
+	cursor := ""
+	for page := 0; page < messageMaxPages; page++ {
+		path := fmt.Sprintf("/api/session/%s/message?limit=%d", url.PathEscape(sessionID), messagePageSize)
+		if cursor == "" {
+			path += "&order=desc"
+		} else {
+			path += "&cursor=" + url.QueryEscape(cursor)
+		}
+		var resp struct {
+			Data   []Message `json:"data"`
+			Cursor struct {
+				Next string `json:"next"`
+			} `json:"cursor"`
+		}
+		if err := c.do(ctx, http.MethodGet, path, nil, &resp); err != nil {
+			return false, err
+		}
+		for _, msg := range resp.Data {
+			if msg.ID == markerID {
+				return false, nil
+			}
+			if msg.Type == "user" && !messageIsSidecarOrigin(msg) {
+				return true, nil
+			}
+		}
+		if resp.Cursor.Next == "" {
+			break
+		}
+		if page == messageMaxPages-1 {
+			return true, nil
+		}
+		cursor = resp.Cursor.Next
+	}
+	return true, nil
+}
+
 func guardTurnClass(cfg TurnConfig) error {
 	thread := strings.TrimSpace(cfg.Thread)
 	if thread == "" {
@@ -303,7 +346,26 @@ func (c *Client) RunUserTurn(ctx context.Context, sessionID, text string, cfg Tu
 		}
 	}
 
+	var admittedMarker atomic.Value
+	var originGuard func(context.Context) error
+	if !cfg.Interactive && strings.TrimSpace(cfg.Thread) != "" {
+		originGuard = func(ctx context.Context) error {
+			marker, _ := admittedMarker.Load().(string)
+			if marker == "" {
+				return nil
+			}
+			userOrigin, err := c.userOriginAfter(ctx, info.ID, marker)
+			if err != nil {
+				return fmt.Errorf("opencode: check input origin: %w", err)
+			}
+			if userOrigin {
+				return fmt.Errorf("%w: session %s", sessionreg.ErrUserInputPresent, info.ID)
+			}
+			return nil
+		}
+	}
 	settler := newInteractionSettler(c, info.ID, cfg.OnInteraction)
+	settler.guard = originGuard
 	stopSettler := func() error { return nil }
 	settlerStarted := false
 	settlerStopped := false
@@ -356,6 +418,9 @@ func (c *Client) RunUserTurn(ctx context.Context, sessionID, text string, cfg Tu
 	defer stopEvents()
 
 	item, err := c.PromptWithMetadata(turnCtx, info.ID, text, sidecarPromptMetadata(cfg))
+	if err == nil && item != nil {
+		admittedMarker.Store(item.ID)
+	}
 	if err != nil {
 		return &TurnResult{SessionID: info.ID, InputID: inboxID(item)}, &PromptError{
 			Err:       turnCause(turnCtx, err),
@@ -378,6 +443,11 @@ func (c *Client) RunUserTurn(ctx context.Context, sessionID, text string, cfg Tu
 	}
 	settlerStopped = true
 	if !cfg.Interactive {
+		if originGuard != nil {
+			if guardErr := originGuard(turnCtx); guardErr != nil {
+				return turn, guardErr
+			}
+		}
 		if sweepErr := settler.finalSweep(turnCtx); sweepErr != nil {
 			return turn, fmt.Errorf("%w: final sweep: %v", ErrInteractionUnsettled, sweepErr)
 		}
@@ -450,7 +520,26 @@ func (c *Client) RunSyntheticTurn(ctx context.Context, sessionID string, ev Synt
 		}
 	}
 
+	var admittedMarker atomic.Value
+	var originGuard func(context.Context) error
+	if !cfg.Interactive && strings.TrimSpace(cfg.Thread) != "" {
+		originGuard = func(ctx context.Context) error {
+			marker, _ := admittedMarker.Load().(string)
+			if marker == "" {
+				return nil
+			}
+			userOrigin, err := c.userOriginAfter(ctx, info.ID, marker)
+			if err != nil {
+				return fmt.Errorf("opencode: check input origin: %w", err)
+			}
+			if userOrigin {
+				return fmt.Errorf("%w: session %s", sessionreg.ErrUserInputPresent, info.ID)
+			}
+			return nil
+		}
+	}
 	settler := newInteractionSettler(c, info.ID, cfg.OnInteraction)
+	settler.guard = originGuard
 	stopSettler := func() error { return nil }
 	settlerStarted := false
 	settlerStopped := false
@@ -541,6 +630,7 @@ func (c *Client) RunSyntheticTurn(ctx context.Context, sessionID string, ev Synt
 	}
 	admitted = true
 	markerID = item.ID
+	admittedMarker.Store(markerID)
 	if err := admitInput(cfg, info.ID, item); err != nil {
 		return &TurnResult{SessionID: info.ID, InputID: inboxID(item)}, turnCause(turnCtx, err)
 	}
@@ -557,6 +647,11 @@ func (c *Client) RunSyntheticTurn(ctx context.Context, sessionID string, ev Synt
 	}
 	settlerStopped = true
 	if !cfg.Interactive {
+		if originGuard != nil {
+			if guardErr := originGuard(turnCtx); guardErr != nil {
+				return turn, guardErr
+			}
+		}
 		if sweepErr := settler.finalSweep(turnCtx); sweepErr != nil {
 			return turn, fmt.Errorf("%w: final sweep: %v", ErrInteractionUnsettled, sweepErr)
 		}
