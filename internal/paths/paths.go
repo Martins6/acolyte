@@ -74,6 +74,24 @@ func BoardFilesDir() (string, error) {
 	return filepath.Join(dir, "files"), nil
 }
 
+// DeliveryDB returns the global delivery store path.
+func DeliveryDB() (string, error) {
+	home, err := Home()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, "deliveries.sqlite.db"), nil
+}
+
+// PresenceDB returns the global UI presence store path.
+func PresenceDB() (string, error) {
+	home, err := Home()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, "presence.sqlite.db"), nil
+}
+
 // WorkspaceDB returns the per-agent database path.
 func WorkspaceDB(workspace string) string {
 	return filepath.Join(workspace, ".acolyte.sqlite.db")

@@ -141,8 +141,131 @@ export default Plugin.define({
         protocol: health.protocol,
         catalogRevision: current.revision,
       }),
+      "delivery.list": async (input) => {
+        const req = input as { all?: boolean; workspace?: string; agent?: string; after?: number; limit?: number }
+        return withBridge(async (client) => {
+          const result = await client.deliveryList({
+            all: req.all === true,
+            workspace: req.workspace || directory,
+            agent: req.agent,
+            after: req.after,
+            limit: req.limit,
+          })
+          return { deliveries: result.deliveries as never, revision: result.revision }
+        })
+      },
+      "delivery.markRead": async (input) => {
+        const req = input as { id: string; clientId?: string }
+        return withBridge((client) => client.deliveryMarkRead(req.id, req.clientId))
+      },
+      "delivery.prepareReply": async (input) => {
+        const req = input as { id: string }
+        return withBridge((client) => client.deliveryPrepareReply(req.id))
+      },
+      "delivery.reply": async (input) => {
+        const req = input as { id: string; text: string; includeContext?: boolean; delivery?: string }
+        return withBridge((client) =>
+          client.deliveryReply({
+            id: req.id,
+            text: req.text,
+            includeContext: req.includeContext === true,
+            delivery: req.delivery === "steer" ? "steer" : "queue",
+          }),
+        )
+      },
+      "presence.register": async (input) => {
+        const req = input as Record<string, never> & {
+          clientId: string
+          installId?: string
+          incarnationId?: string
+          surface: string
+          server?: string
+          location?: string
+          workspace?: string
+          focused?: boolean
+          hidden?: boolean
+          minimized?: boolean
+          activeSessionId?: string
+          capabilities?: Record<string, never>
+        }
+        return withBridge((client) =>
+          client.presenceRegister({
+            clientId: req.clientId,
+            installId: req.installId ?? "",
+            incarnationId: req.incarnationId ?? "",
+            surface: req.surface,
+            server: req.server ?? "",
+            location: req.location || directory,
+            workspace: req.workspace || directory,
+            focused: req.focused === true,
+            hidden: req.hidden === true,
+            minimized: req.minimized === true,
+            activeSessionId: req.activeSessionId,
+            capabilities: req.capabilities,
+          }),
+        )
+      },
+      "presence.heartbeat": async (input) => {
+        const req = input as Record<string, never> & { clientId: string }
+        return withBridge((client) =>
+          client.presenceHeartbeat({
+            ...(req as Record<string, never>),
+            location: (req as { location?: string }).location || directory,
+            workspace: (req as { workspace?: string }).workspace || directory,
+          }),
+        )
+      },
+      "presence.unregister": async (input) => {
+        const req = input as { clientId: string }
+        return withBridge((client) => client.presenceUnregister(req.clientId))
+      },
+      "presence.list": async () =>
+        withBridge(async (client) => ({ clients: (await client.presenceList()) as never })),
+      "notify.claim": async (input) => {
+        const req = input as { id: string; clientId: string; leaseSeconds?: number }
+        return withBridge((client) => client.notifyClaim(req.id, req.clientId, req.leaseSeconds))
+      },
+      "notify.result": async (input) => {
+        const req = input as { id: string; clientId: string; result: string; reason?: string }
+        return withBridge((client) => client.notifyResult(req.id, req.clientId, req.result, req.reason))
+      },
     })
     registrations.push(rpcRegistration)
+
+    const eventsAbort = new AbortController()
+    let lastRevision = 0
+    const streamEvents = async () => {
+      while (!eventsAbort.signal.aborted) {
+        try {
+          await bridge.client.streamEvents(
+            lastRevision,
+            (event) => {
+              if (event.revision > lastRevision) lastRevision = event.revision
+              const data =
+                event.data && typeof event.data === "object" ? (event.data as Record<string, never>) : ({} as Record<string, never>)
+              if (event.type === "inbox.updated") {
+                void rpcRegistration.events.emit("inbox.updated", data)
+              } else if (event.type === "presence.updated") {
+                void rpcRegistration.events.emit("presence.updated", data)
+              }
+            },
+            eventsAbort.signal,
+          )
+        } catch (error) {
+          if (eventsAbort.signal.aborted) return
+          if (isRetryableBridgeError(error)) {
+            try {
+              await refreshBridge()
+            } catch {
+              // keep retrying below
+            }
+          }
+        }
+        if (eventsAbort.signal.aborted) return
+        await new Promise((resolve) => setTimeout(resolve, 2000))
+      }
+    }
+    void streamEvents()
 
     const timer = setInterval(async () => {
       try {
@@ -157,6 +280,7 @@ export default Plugin.define({
     if (typeof timer.unref === "function") timer.unref()
 
     return async () => {
+      eventsAbort.abort()
       clearInterval(timer)
       for (const registration of registrations.reverse()) {
         try {

@@ -34,6 +34,7 @@ type SessionInfo struct {
 	Time        SessionTime      `json:"time,omitempty"`
 	Location    SessionLocation  `json:"location,omitempty"`
 	Permissions []PermissionRule `json:"permissions,omitempty"`
+	Metadata    map[string]any   `json:"metadata,omitempty"`
 
 	// Raw is the exact session projection returned by the service. It is kept
 	// for trace exports that must preserve fields this client does not model.
@@ -600,6 +601,30 @@ func (c *Client) SetSessionPermissions(ctx context.Context, sessionID string, ru
 	return c.do(ctx, http.MethodPatch, path, map[string]any{"permissions": rules}, nil)
 }
 
+// SetSessionMetadata replaces the session-scoped metadata record.
+func (c *Client) SetSessionMetadata(ctx context.Context, sessionID string, metadata map[string]any) error {
+	if metadata == nil {
+		metadata = map[string]any{}
+	}
+	path := "/api/session/" + url.PathEscape(sessionID)
+	return c.do(ctx, http.MethodPatch, path, map[string]any{"metadata": metadata}, nil)
+}
+
+// StampSessionMetadata merges one Acolyte annotation into the session's
+// existing metadata and writes it back.
+func (c *Client) StampSessionMetadata(ctx context.Context, sessionID string, key string, value map[string]any) error {
+	session, err := c.GetSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	merged := map[string]any{}
+	for k, v := range session.Metadata {
+		merged[k] = v
+	}
+	merged[key] = value
+	return c.SetSessionMetadata(ctx, sessionID, merged)
+}
+
 // SwitchAgent selects the agent used by subsequent turns.
 func (c *Client) SwitchAgent(ctx context.Context, sessionID, agent string) error {
 	path := "/api/session/" + url.PathEscape(sessionID) + "/agent"
@@ -621,10 +646,19 @@ func (c *Client) Prompt(ctx context.Context, sessionID, text string) (*InboxItem
 // (the model does not see it). Acolyte marks its own headless prompts so the
 // session ownership guard can tell them apart from direct human input.
 func (c *Client) PromptWithMetadata(ctx context.Context, sessionID, text string, metadata map[string]any) (*InboxItem, error) {
+	return c.PromptUserMessage(ctx, sessionID, text, metadata, "")
+}
+
+// PromptUserMessage admits a user message with stored metadata and an optional
+// delivery mode ("queue" or "steer"; empty uses the server default).
+func (c *Client) PromptUserMessage(ctx context.Context, sessionID, text string, metadata map[string]any, delivery string) (*InboxItem, error) {
 	path := "/api/session/" + url.PathEscape(sessionID) + "/prompt"
 	body := map[string]any{"text": text}
 	if metadata != nil {
 		body["metadata"] = metadata
+	}
+	if delivery != "" {
+		body["delivery"] = delivery
 	}
 	var resp struct {
 		Data InboxItem `json:"data"`

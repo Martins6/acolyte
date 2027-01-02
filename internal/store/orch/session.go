@@ -190,16 +190,18 @@ func (s *Store) UpsertCronSessionIfPending(jobID, generation, thread, opencodeSe
 	}
 
 	id := newID()
+	class := string(sessionreg.ClassifyThread(thread))
 	result, err := s.db.Exec(`INSERT INTO orch_sessions
-		(id, thread, opencode_session_id, created_at, last_active_at)
-		SELECT ?, ?, ?, ?, ?
+		(id, thread, opencode_session_id, class, created_at, last_active_at)
+		SELECT ?, ?, ?, ?, ?, ?
 		WHERE EXISTS (
 			SELECT 1 FROM orch_cron_jobs WHERE id = ? AND pending_marker_id = ?
 		)
 		ON CONFLICT(thread) DO UPDATE SET
 			opencode_session_id = excluded.opencode_session_id,
+			class = excluded.class,
 			last_active_at = excluded.last_active_at`,
-		id, thread, opencodeSessionID, at, at, jobID, generation,
+		id, thread, opencodeSessionID, class, at, at, jobID, generation,
 	)
 	if err != nil {
 		return false, fmt.Errorf("orch: conditional session upsert %q: %w", thread, err)

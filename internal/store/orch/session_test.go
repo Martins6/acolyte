@@ -77,3 +77,32 @@ func TestSessionClassAssignmentAndBackfill(t *testing.T) {
 		}
 	}
 }
+
+func TestUpsertCronSessionIfPendingSetsClass(t *testing.T) {
+	store := migrateTestStore(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	if _, err := store.db.Exec(`INSERT INTO orch_cron_jobs
+		(id, title, kind, spec, prompt, created_at, pending_marker_id)
+		VALUES ('j1', 'job', 'prompt', '* * * * *', 'run', ?, 'gen1')`, now); err != nil {
+		t.Fatalf("seed cron job: %v", err)
+	}
+	ok, err := store.UpsertCronSessionIfPending("j1", "gen1", "cron:j1", "ses_cron", now)
+	if err != nil || !ok {
+		t.Fatalf("UpsertCronSessionIfPending = %v, %v; want true", ok, err)
+	}
+	session, ok, err := store.GetSessionByThread("cron:j1")
+	if err != nil || !ok || session.Class != "headless" {
+		t.Fatalf("session after insert = %+v, %v, %v; want class headless", session, ok, err)
+	}
+	// Simulate a stale empty class and verify the conflict update repairs it.
+	if _, err := store.db.Exec(`UPDATE orch_sessions SET class = '' WHERE thread = 'cron:j1'`); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.UpsertCronSessionIfPending("j1", "gen1", "cron:j1", "ses_cron2", now); err != nil || !ok {
+		t.Fatalf("second UpsertCronSessionIfPending = %v, %v", ok, err)
+	}
+	session, _, _ = store.GetSessionByThread("cron:j1")
+	if session.Class != "headless" || session.OpenCodeSessionID != "ses_cron2" {
+		t.Fatalf("session after conflict = %+v, want class headless and ses_cron2", session)
+	}
+}

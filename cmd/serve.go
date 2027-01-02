@@ -18,10 +18,13 @@ import (
 	"time"
 
 	"github.com/martins6/acolyte/internal/bridge"
+	"github.com/martins6/acolyte/internal/delivery"
 	"github.com/martins6/acolyte/internal/logging"
 	"github.com/martins6/acolyte/internal/paths"
 	"github.com/martins6/acolyte/internal/plugin"
+	"github.com/martins6/acolyte/internal/presence"
 	"github.com/martins6/acolyte/internal/sidecar"
+	"github.com/martins6/acolyte/internal/userreply"
 	"github.com/spf13/cobra"
 )
 
@@ -133,11 +136,38 @@ func runServe(out io.Writer, workspaceFlag string, detached bool, logFile string
 		Version:   versionValue,
 		Workspace: workspace,
 	})
+	deliveryPath, err := paths.DeliveryDB()
+	if err != nil {
+		return err
+	}
+	deliveryStore, err := delivery.Open(deliveryPath)
+	if err != nil {
+		return fmt.Errorf("serve: open delivery store: %w", err)
+	}
+	defer deliveryStore.Close()
+	presencePath, err := paths.PresenceDB()
+	if err != nil {
+		return err
+	}
+	presenceStore, err := presence.Open(presencePath, presence.DefaultTTL)
+	if err != nil {
+		return fmt.Errorf("serve: open presence store: %w", err)
+	}
+	defer presenceStore.Close()
+	replySvc := &userreply.Service{
+		Deliveries: deliveryStore,
+		Registry:   daemonRuntime.registry,
+		Stores:     daemonRuntime.pool,
+		OpenCode:   daemonRuntime.opencode,
+	}
 	srv, err := bridge.NewServer(bridge.ServerConfig{
-		Registry:  registry,
-		Token:     token,
-		Version:   versionValue,
-		Workspace: workspace,
+		Registry:   registry,
+		Token:      token,
+		Version:    versionValue,
+		Workspace:  workspace,
+		Deliveries: deliveryStore,
+		Presence:   presenceStore,
+		Reply:      replySvc,
 	})
 	if err != nil {
 		return err
