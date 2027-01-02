@@ -314,7 +314,7 @@ export default Plugin.define({
           },
         },
         {
-          id: "acolyte.tui.open",
+          id: "acolyte.tui.openDelivery",
           title: "Acolyte: open a delivery's chat session",
           description: "Open the agent's marked interactive chat session for a delivery",
           group: "Acolyte",

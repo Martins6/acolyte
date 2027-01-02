@@ -157,6 +157,9 @@ func registerAcolyteTools(reg *plugin.Registry, rt *daemonRuntime, deliveries *d
 		if err != nil {
 			return nil, err
 		}
+		if _, err := boardStore.Enqueue(ctx, entry); err != nil {
+			return nil, fmt.Errorf("enqueue board post: %w", err)
+		}
 		return toolJSON(map[string]any{"post": post, "entry": entry})
 	}); err != nil {
 		return err
@@ -189,6 +192,9 @@ func registerAcolyteTools(reg *plugin.Registry, rt *daemonRuntime, deliveries *d
 		})
 		if err != nil {
 			return nil, err
+		}
+		if _, err := boardStore.Enqueue(ctx, entry); err != nil {
+			return nil, fmt.Errorf("enqueue board message: %w", err)
 		}
 		return toolJSON(entry)
 	}); err != nil {
