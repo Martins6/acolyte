@@ -75,10 +75,12 @@ OpenCode session/message IDs needed to join the two.
   `comm_tg_inbox`/`comm_tg_outbox` rows, then prints a timestamp-ordered JSON event stream with
   message-ID links. Outbound media rows include the `media_path` attribution when available.
 - `acolyte attach` runs `opencode attach <service-url> --dir <workspace> [--session <id>]` with the
-  service credentials in the environment. Running `opencode` directly starts a separate server and
-  will not see Acolyte's sessions. Attach is **debug-only and not concurrency-safe**: it does not take
-  the per-session turn lock, so the headless settler can cancel a form or permission a human is
-  answering. Do not attach while Acolyte is running a turn on that session.
+  service credentials in the environment. OpenCode v2 clients share the background service Acolyte
+  drives, so running `opencode` directly connects to the same service and sees Acolyte's sessions
+  from the agent workspace; only `opencode --standalone` starts a separate server. Attach is
+  **debug-only and not concurrency-safe**: it does not take the per-session turn lock, so the headless
+  settler can cancel a form or permission a human is answering. Do not attach while Acolyte is
+  running a turn on that session.
 
 ## Database locations
 
