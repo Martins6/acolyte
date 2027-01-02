@@ -146,6 +146,24 @@ func runServe(out io.Writer, workspaceFlag string, detached bool, logFile string
 		return fmt.Errorf("serve: open delivery store: %w", err)
 	}
 	defer deliveryStore.Close()
+	go func() {
+		prune := func() {
+			if _, err := deliveryStore.PruneBefore(time.Now().UTC().Add(-30 * 24 * time.Hour)); err != nil {
+				log.Printf("serve: prune deliveries: %v", err)
+			}
+		}
+		prune()
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				prune()
+			}
+		}
+	}()
 	presencePath, err := paths.PresenceDB()
 	if err != nil {
 		return err
