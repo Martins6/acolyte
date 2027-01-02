@@ -13,6 +13,7 @@ import {
   homeDir,
   infoPath,
   isAcolyteWorkspace,
+  isRetryableBridgeError,
   readBridgeInfo,
   type BridgeInfo,
   type ToolDescriptor,
@@ -76,6 +77,29 @@ test("isAcolyteWorkspace requires marker directory and store", () => {
     assert.equal(isAcolyteWorkspace(dir), true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("isRetryableBridgeError identifies stale-token/unreachable bridge failures", () => {
+  assert.equal(isRetryableBridgeError(new BridgeError("unauthorized", 401, "nope")), true)
+  assert.equal(isRetryableBridgeError(new BridgeError("unreachable", 0, "down")), true)
+  assert.equal(isRetryableBridgeError(new BridgeError("not_found", 404, "missing")), false)
+  assert.equal(isRetryableBridgeError(new Error("other")), false)
+})
+
+test("discoverBridge reflects a restarted bridge token", () => {
+  const home = tempHome()
+  try {
+    mkdirSync(path.join(home, "run"), { recursive: true })
+    writeFileSync(infoPath(home), JSON.stringify({ url: "http://127.0.0.1:1234", token: "old" }))
+    const first = discoverBridge({ home })
+    assert.equal(first?.info.token, "old")
+    writeFileSync(infoPath(home), JSON.stringify({ url: "http://127.0.0.1:2345", token: "new" }))
+    const second = discoverBridge({ home })
+    assert.equal(second?.info.token, "new")
+    assert.equal(second?.info.url, "http://127.0.0.1:2345")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
   }
 })
 

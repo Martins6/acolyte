@@ -2,13 +2,16 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin"
 import {
+  BridgeClient,
   BridgeError,
   assertCompatible,
   codemodeOptions,
   discoverBridge,
   isAcolyteWorkspace,
+  isRetryableBridgeError,
   type BridgeHealth,
   type Catalog,
+  type DiscoveredBridge,
 } from "./bridge.ts"
 import { Acolyte } from "./rpc.ts"
 
@@ -32,17 +35,37 @@ export default Plugin.define({
       console.warn("acolyte: sidecar bridge is not running for", directory)
       return
     }
-    const client = found.client
+    let bridge: DiscoveredBridge = found
 
     let health: BridgeHealth
     let current: Catalog
     try {
-      health = await client.health()
+      health = await bridge.client.health()
       assertCompatible(health)
-      current = await client.catalog()
+      current = await bridge.client.catalog()
     } catch (error) {
       console.warn("acolyte: cannot reach sidecar bridge:", error instanceof BridgeError ? error.message : String(error))
       return
+    }
+
+    const refreshBridge = async (): Promise<boolean> => {
+      const next = discoverBridge({ home: homeOption })
+      if (!next) return false
+      const nextHealth = await next.client.health()
+      assertCompatible(nextHealth)
+      bridge = next
+      health = nextHealth
+      return true
+    }
+
+    const withBridge = async <T>(call: (client: BridgeClient) => Promise<T>): Promise<T> => {
+      try {
+        return await call(bridge.client)
+      } catch (error) {
+        if (!isRetryableBridgeError(error)) throw error
+        if (!(await refreshBridge())) throw error
+        return await call(bridge.client)
+      }
     }
 
     const registrations: Registration[] = []
@@ -60,7 +83,7 @@ export default Plugin.define({
               codemode: codemodeOptions(tool),
             },
             execute: async (input, context) => {
-              const result = await client.callTool(tool.name, input, context.signal)
+              const result = await withBridge((client) => client.callTool(tool.name, input, context.signal))
               return result.metadata
                 ? { content: result.content, metadata: result.metadata }
                 : { content: result.content }
@@ -77,11 +100,13 @@ export default Plugin.define({
             name: command.name,
             description: command.description,
             execute: async ({ sessionID, prompt, delivery }) => {
-              const result = await client.callCommand(command.name, {
-                sessionID,
-                text: prompt.text,
-                delivery,
-              })
+              const result = await withBridge((client) =>
+                client.callCommand(command.name, {
+                  sessionID,
+                  text: prompt.text,
+                  delivery,
+                }),
+              )
               await ctx.session.prompt({
                 ...prompt,
                 sessionID,
@@ -121,7 +146,7 @@ export default Plugin.define({
 
     const timer = setInterval(async () => {
       try {
-        const next = await client.catalog()
+        const next = await withBridge((client) => client.catalog())
         if (next.revision === current.revision) return
         current = next
         await Promise.all([ctx.tool.reload(), ctx.command.reload(), ctx.skill.reload()])

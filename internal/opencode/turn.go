@@ -178,12 +178,14 @@ func messageIsSidecarOrigin(m Message) bool {
 // sessions whose earlier prompts predate origin metadata, an unmarked user
 // message is treated as legacy sidecar input unless a marked sidecar prompt is
 // also present in the recent page (new human input after migration).
+const originHistoryPages = 5
+
 func (c *Client) userOriginInput(ctx context.Context, sessionID, thread string) (bool, error) {
-	msgs, _, err := c.SessionMessages(ctx, sessionID, 1)
+	msgs, truncated, err := c.SessionMessages(ctx, sessionID, originHistoryPages)
 	if err != nil {
 		return false, err
 	}
-	sawMarked := false
+	foundInput := false
 	for i := len(msgs) - 1; i >= 0; i-- {
 		msg := msgs[i]
 		switch msg.Type {
@@ -193,19 +195,18 @@ func (c *Client) userOriginInput(ctx context.Context, sessionID, thread string) 
 			if messageIsSidecarOrigin(msg) {
 				return false, nil
 			}
-			if sawMarked {
-				return true, nil
-			}
-			// Legacy unmarked prompt (or direct human input): scan older
-			// messages for a marked sidecar prompt to detect post-migration
-			// human input; otherwise fall back to thread-specific legacy rules.
-			for j := i - 1; j >= 0; j-- {
+			foundInput = true
+			// Latest input is an unmarked user message. If any marked
+			// sidecar prompt exists in the scanned history, this is human
+			// input after migration and must be rejected.
+			for j := 0; j < i; j++ {
 				if msgs[j].Type == "user" && messageIsSidecarOrigin(msgs[j]) {
-					sawMarked = true
-					break
+					return true, nil
 				}
 			}
-			if sawMarked {
+			if truncated {
+				// The history was cut off before we could establish
+				// provenance; fail closed instead of assuming legacy input.
 				return true, nil
 			}
 			kind := sessionreg.Kind(thread)
@@ -214,6 +215,11 @@ func (c *Client) userOriginInput(ctx context.Context, sessionID, thread string) 
 			}
 			return true, nil
 		}
+	}
+	if !foundInput && truncated {
+		// No input found in the newest pages and older history exists:
+		// provenance cannot be proven, so fail closed.
+		return true, nil
 	}
 	return false, nil
 }

@@ -231,6 +231,13 @@ export interface DiscoveredBridge {
   client: BridgeClient
 }
 
+export function isRetryableBridgeError(error: unknown): boolean {
+  return (
+    error instanceof BridgeError &&
+    (error.code === "unauthorized" || error.code === "unreachable")
+  )
+}
+
 export function discoverBridge(options?: { home?: string }): DiscoveredBridge | null {
   const info = readBridgeInfo(homeDir(options?.home))
   if (!info) return null
